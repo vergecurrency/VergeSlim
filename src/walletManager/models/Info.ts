@@ -12,6 +12,7 @@ export default interface Info {
     electrumConnected?: boolean
     electrumSyncing?: boolean
     electrumSyncingHistory?: boolean
+    electrumHistoryProgress?: { completed: number, total: number }
     electrumServer?: string
   }
 }

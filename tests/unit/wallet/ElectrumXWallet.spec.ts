@@ -1,6 +1,6 @@
 import ElectrumXWallet from '@/walletManager/ElectrumXWallet'
 import AddressInfo from '@/walletManager/models/AddressInfo'
-import ElectrumXClient from '@/walletManager/electrumx/ElectrumXClient'
+import ElectrumXClient, { ElectrumTransaction } from '@/walletManager/electrumx/ElectrumXClient'
 import { getDefaultElectrumServers, normalizeElectrumServer, serializeElectrumServer } from '@/utils/electrumServers'
 
 const receiveAddress = 'test-receive-address'
@@ -9,7 +9,7 @@ const transactionHash = 'test-transaction'
 
 class TestWallet extends ElectrumXWallet {
   public history = [{ txHash: transactionHash, height: 0 }]
-  public getTransaction = jest.fn(async () => ({
+  public getTransaction = jest.fn(async (): Promise<ElectrumTransaction> => ({
     txid: transactionHash,
     vin: [],
     vout: [{ n: 0, value: 1, scriptPubKey: { address: receiveAddress } }]
@@ -51,6 +51,10 @@ class TestWallet extends ElectrumXWallet {
 
   public async finishHistory (): Promise<void> {
     await this.txClassificationPromise
+  }
+
+  public readTransaction (txid: string): Promise<ElectrumTransaction> {
+    return this.getTransactionDetails(txid)
   }
 
   public async updateSubscribedAddress (address: string): Promise<void> {
@@ -194,5 +198,37 @@ test('uses the onion service on TCP port 50001 when both SSL servers fail', asyn
     wallet.close()
     fallbackPing.mockRestore()
     fallbackBalance.mockRestore()
+  }
+})
+
+test('reports detail progress after rows are visible and shares duplicate input requests', async () => {
+  const wallet = new TestWallet()
+  let resolveParent!: (transaction: ElectrumTransaction) => void
+  const parent = new Promise<ElectrumTransaction>(resolve => {
+    resolveParent = resolve
+  })
+  const parentHash = 'test-parent'
+  const parentDetails = { txid: parentHash, vin: [], vout: [] }
+  wallet.getTransaction.mockImplementationOnce(async () => ({
+    txid: transactionHash,
+    vin: [{ txid: parentHash, vout: 0 }, { txid: parentHash, vout: 1 }],
+    vout: [{ n: 0, value: 1, scriptPubKey: { address: receiveAddress } }]
+  })).mockImplementationOnce(() => parent)
+
+  try {
+    await wallet.fetchTxHistory()
+    expect(wallet.getTxHistory()).toHaveLength(1)
+    expect(wallet.info?.wallet.electrumHistoryProgress).toEqual({ completed: 0, total: 1 })
+
+    const duplicate = wallet.readTransaction(parentHash)
+    expect(wallet.getTransaction).toHaveBeenCalledTimes(2)
+    resolveParent(parentDetails)
+    await duplicate
+    await wallet.finishHistory()
+    expect(wallet.info?.wallet.electrumHistoryProgress).toBeUndefined()
+    expect(wallet.info?.wallet.electrumSyncingHistory).toBe(false)
+  } finally {
+    resolveParent(parentDetails)
+    wallet.close()
   }
 })

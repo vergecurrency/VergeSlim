@@ -51,6 +51,7 @@ export default class ElectrumXWallet {
   protected hasScannedAddressSpace: boolean
   protected useTor: boolean
   protected transactionDetails: Map<string, ElectrumTransaction>
+  protected pendingTransactionDetails = new Map<string, Promise<ElectrumTransaction>>()
   protected utxoCache: UnspentOutput[]
   protected configDirty: boolean
   protected refreshPromise: Promise<Info> | null
@@ -650,6 +651,7 @@ export default class ElectrumXWallet {
           electrumConnected: true,
           electrumSyncing: this.isSyncingTransactions(),
           electrumSyncingHistory: this.isSyncingTransactions(),
+          electrumHistoryProgress: this.info?.wallet.electrumHistoryProgress,
           electrumServer: this.getElectrumServerLabel()
         }
       }
@@ -775,6 +777,11 @@ export default class ElectrumXWallet {
     addressByValue: Map<string, AddressInfo>,
     transactionDetailsByHash: Map<string, ElectrumTransaction>
   ): Promise<void> {
+    let completed = 0
+    const total = historyEntries.length
+    this.setHistoryProgress(completed, total)
+    Log.info(`ElectrumX wallet "${this.name}" checking details for ${total} transactions`)
+
     for (const entry of historyEntries) {
       try {
         const transaction = await this.buildTransaction(
@@ -794,6 +801,18 @@ export default class ElectrumXWallet {
         this.classifiedTransactions.set(entry.txHash, entry.height)
       } catch (error) {
         Log.warn(`Unable to classify ElectrumX transaction ${entry.txHash}: ${String(error)}`)
+      } finally {
+        this.setHistoryProgress(++completed, total)
+      }
+    }
+    Log.info(`ElectrumX wallet "${this.name}" finished checking transaction details`)
+  }
+
+  protected setHistoryProgress (completed: number, total: number): void {
+    if (this.info?.wallet.electrumSyncingHistory) {
+      this.info = {
+        ...this.info,
+        wallet: { ...this.info.wallet, electrumHistoryProgress: { completed, total } }
       }
     }
   }
@@ -1173,14 +1192,23 @@ export default class ElectrumXWallet {
       return cached
     }
 
-    const result = await this.client.getTransaction(txid, true)
-
-    if (typeof result === 'string') {
-      throw new Error(`ElectrumX returned non-verbose transaction data for ${txid}`)
+    const pending = this.pendingTransactionDetails.get(txid)
+    if (pending) {
+      return pending
     }
 
-    this.transactionDetails.set(txid, result)
-    return result
+    const request = this.client.getTransaction(txid, true).then(result => {
+      if (typeof result === 'string') {
+        throw new Error(`ElectrumX returned non-verbose transaction data for ${txid}`)
+      }
+
+      this.transactionDetails.set(txid, result)
+      return result
+    }).finally(() => {
+      this.pendingTransactionDetails.delete(txid)
+    })
+    this.pendingTransactionDetails.set(txid, request)
+    return request
   }
 
   protected getTransactionOutputBreakdown (transaction: ElectrumTransaction, walletAddressSet: Set<string>) {

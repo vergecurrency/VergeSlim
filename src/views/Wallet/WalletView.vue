@@ -215,6 +215,11 @@ export default {
       return this.electrumConnected ? 'is-connected' : 'is-disconnected'
     },
     electrumStatusLabel () {
+      const progress = this.isElectrumxWallet && this.wallet.info.wallet.electrumHistoryProgress
+      if (progress) {
+        return `Checking transaction details (${progress.completed}/${progress.total})`
+      }
+
       if (this.isElectrumxWallet && this.wallet.info.wallet.electrumSyncingHistory) {
         return 'ElectrumX connected - loading transaction history'
       }
