@@ -16,7 +16,7 @@
           <b-field label="Server">
             <b-select v-model="selectedServerId" expanded>
               <option v-for="server in allElectrumServers" :key="server.id" :value="server.id">
-                {{ server.label }} ({{ server.protocol.toUpperCase() }} {{ server.host }}:{{ server.port }})
+                {{ serverOptionLabel(server) }}
               </option>
             </b-select>
           </b-field>
@@ -112,7 +112,7 @@ import NavigationHeader from '@/components/layout/NavigationHeader'
 import FormSection from '@/components/layout/FormSection'
 import FormBox from '@/components/layout/FormBox'
 import VersionBlock from '@/components/VersionBlock'
-import { isValidElectrumServer, normalizeElectrumServer } from '@/utils/electrumServers'
+import { isOnionElectrumServer, isValidElectrumServer, normalizeElectrumServer } from '@/utils/electrumServers'
 
 export default {
   name: 'electrum-server-settings-view',
@@ -156,6 +156,12 @@ export default {
     this.refreshLiveConnectionStatus()
   },
   methods: {
+    serverOptionLabel (server) {
+      const protocol = server.protocol.toUpperCase()
+      return isOnionElectrumServer(server)
+        ? `${server.label} (${protocol} ${server.port}, requires Tor)`
+        : `${server.label} (${protocol} ${server.host}:${server.port})`
+    },
     ...mapActions(['removeCustomElectrumServer', 'updateElectrumServerSelection', 'upsertCustomElectrumServer']),
     refreshLiveConnectionStatus () {
       const electrumWallet = this.$walletManager.getWallets().find(wallet => {
@@ -195,7 +201,7 @@ export default {
         this.refreshLiveConnectionStatus()
         this.$buefy.toast.open({
           message: updatedWallets > 0
-            ? `Connected ${updatedWallets} ElectrumX wallet${updatedWallets === 1 ? '' : 's'} to ${this.selectedServer.label}.`
+            ? `Connected ${updatedWallets} ElectrumX wallet${updatedWallets === 1 ? '' : 's'}.`
             : `Saved ${this.selectedServer.label} as the default ElectrumX server.`,
           type: 'is-success'
         })

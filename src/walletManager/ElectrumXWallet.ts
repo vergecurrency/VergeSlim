@@ -20,6 +20,8 @@ import {
 } from '@/walletManager/electrumx/derive'
 import {
   ElectrumServerConfig,
+  getDefaultElectrumServers,
+  isOnionElectrumServer,
   normalizeElectrumServer,
   parseElectrumServer,
   serializeElectrumServer
@@ -65,6 +67,8 @@ export default class ElectrumXWallet {
   protected addressHistories = new Map<string, ElectrumHistoryEntry[]>()
   protected changedAddresses = new Set<string>()
   protected subscriptionSyncPromise: Promise<void> | null = null
+  protected fallbackClient: ElectrumXClient | null = null
+  protected serverPingPromise: Promise<void> | null = null
   public identifier: string
   public name?: string
   public color?: string
@@ -153,8 +157,12 @@ export default class ElectrumXWallet {
 
     if (Date.now() >= this.nextKeepaliveAt) {
       try {
-        await this.client.ping()
+        const client = this.client
+        await this.pingElectrumServer()
         this.nextKeepaliveAt = Date.now() + KEEPALIVE_INTERVAL_MS
+        if (this.client !== client) {
+          await this.syncPeriodically()
+        }
       } catch (error) {
         this.setElectrumConnectionState(false)
         throw error
@@ -430,24 +438,35 @@ export default class ElectrumXWallet {
   }
 
   public async setElectrumServer (server: ElectrumServerConfig): Promise<void> {
-    if (serializeElectrumServer(this.client.getServer()) === serializeElectrumServer(server)) {
+    const selectedServer = serializeElectrumServer(server)
+    if (serializeElectrumServer(this.client.getServer()) === selectedServer) {
+      if (this.walletConfig.electrumServer !== selectedServer) {
+        this.walletConfig.electrumServer = selectedServer
+        this.markConfigDirty()
+      }
       return
     }
 
     this.close()
-    await Promise.allSettled([this.refreshPromise, this.txHistoryPromise, this.subscriptionSyncPromise])
+    await Promise.allSettled([this.refreshPromise, this.txHistoryPromise, this.subscriptionSyncPromise, this.serverPingPromise])
     await this.txClassificationPromise
     this.client = new ElectrumXClient(server, this.useTor)
     this.hasScannedAddressSpace = false
     this.classifiedTransactions.clear()
     this.transactionDetails.clear()
-    this.walletConfig.electrumServer = serializeElectrumServer(server)
+    this.walletConfig.electrumServer = selectedServer
     this.setElectrumConnectionState(false)
     this.markConfigDirty()
   }
 
   public close (): void {
+    this.fallbackClient?.close()
+    this.fallbackClient = null
     this.client.close()
+    this.resetSubscriptions()
+  }
+
+  protected resetSubscriptions (): void {
     this.subscribedAddresses.clear()
     this.changedAddresses.clear()
     this.addressBalances.clear()
@@ -513,10 +532,70 @@ export default class ElectrumXWallet {
     return this.refreshPromise
   }
 
+  protected pingElectrumServer (): Promise<void> {
+    if (!this.serverPingPromise) {
+      this.serverPingPromise = this.pingWithFailover().finally(() => {
+        this.serverPingPromise = null
+      })
+    }
+    return this.serverPingPromise
+  }
+
+  protected async pingWithFailover (): Promise<void> {
+    const client = this.client
+    try {
+      await client.ping()
+      return
+    } catch (error) {
+      const current = serializeElectrumServer(client.getServer())
+      const servers = getDefaultElectrumServers()
+      if (client.isClosed() || !servers.some(server => serializeElectrumServer(server) === current)) {
+        throw error
+      }
+
+      const failures = [`${client.getServer().host} (${String(error)})`]
+      for (const fallback of servers) {
+        if (serializeElectrumServer(fallback) === current || (!this.useTor && isOnionElectrumServer(fallback))) {
+          continue
+        }
+
+        const candidate = new ElectrumXClient(fallback, this.useTor)
+        this.fallbackClient = candidate
+        try {
+          await candidate.ping()
+        } catch (fallbackError) {
+          candidate.close()
+          if (client.isClosed()) {
+            throw error
+          }
+          failures.push(`${fallback.host} (${String(fallbackError)})`)
+          continue
+        } finally {
+          if (this.fallbackClient === candidate) {
+            this.fallbackClient = null
+          }
+        }
+
+        if (client.isClosed()) {
+          candidate.close()
+          throw error
+        }
+        client.close()
+        this.resetSubscriptions()
+        this.client = candidate
+        this.setElectrumConnectionState(true, true)
+        Log.info(`ElectrumX switched from ${client.getServer().host} to ${fallback.host}`)
+        return
+      }
+
+      throw new Error(`ElectrumX unavailable on ${failures.join(', ')}`)
+    }
+  }
+
   protected async refreshWalletStateInternal (useAddressCache: boolean): Promise<Info> {
     try {
       if (!useAddressCache || !this.client.isConnected()) {
-        await this.client.ping()
+        await this.pingElectrumServer()
         this.nextKeepaliveAt = Date.now() + KEEPALIVE_INTERVAL_MS
       }
       this.setElectrumConnectionState(true, true)

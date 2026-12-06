@@ -198,8 +198,13 @@ export default class WalletManager {
   protected async createWalletInstance (walletConfig: WalletConfigItem): Promise<Wallet | ElectrumXWallet> {
     if (walletConfig.backend === 'electrumx') {
       const wallet = new ElectrumXWallet(walletConfig, ElectrumXWallet.resolveServerConfig(walletConfig), this.torEnabled)
-      await wallet.create()
-      return wallet
+      try {
+        await wallet.create()
+        return wallet
+      } catch (error) {
+        wallet.close()
+        throw error
+      }
     }
 
     const vwc = this.getClient(walletConfig)

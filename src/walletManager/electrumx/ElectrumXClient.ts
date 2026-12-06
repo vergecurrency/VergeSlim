@@ -4,7 +4,7 @@ import tls from 'tls'
 import Log from 'electron-log'
 // @ts-ignore
 import Bitcore from 'bitcore-lib'
-import { ElectrumServerConfig } from '@/utils/electrumServers'
+import { ElectrumServerConfig, isOnionElectrumServer } from '@/utils/electrumServers'
 import { connectViaTorSocks } from '@/walletManager/electrumx/socks'
 
 export interface ElectrumBalance {
@@ -58,6 +58,7 @@ const MAX_IN_FLIGHT_REQUESTS = 4
 const CONNECTION_TIMEOUT_MS = 12000
 const REQUEST_TIMEOUT_MS = 45000
 const RESOURCE_LIMIT_COOLDOWN_MS = 120000
+const CONNECTION_RETRY_COOLDOWN_MS = 30000
 
 interface PendingElectrumRequest {
   method: string
@@ -106,12 +107,27 @@ export default class ElectrumXClient {
   }
 
   public async ping (): Promise<string> {
-    await this.request<any>('server.ping', [])
-    return 'ok'
+    try {
+      await this.request<null>('server.ping')
+      return 'ok'
+    } catch (error) {
+      if (!this.closed) {
+        const queue = this.getRequestQueue()
+        if (queue.retryAfter <= Date.now()) {
+          queue.retryAfter = Date.now() + CONNECTION_RETRY_COOLDOWN_MS
+          this.dropSocket(error as Error)
+        }
+      }
+      throw error
+    }
   }
 
   public isConnected (): boolean {
     return !!this.socket && !this.socket.destroyed && !this.connectPromise
+  }
+
+  public isClosed (): boolean {
+    return this.closed
   }
 
   public getServer (): ElectrumServerConfig {
@@ -525,6 +541,10 @@ export default class ElectrumXClient {
   }
 
   protected async openSocket (): Promise<net.Socket | tls.TLSSocket> {
+    if (!this.useTor && isOnionElectrumServer(this.server)) {
+      throw new Error('Enable Tor to connect to an onion ElectrumX server')
+    }
+
     const baseSocket = this.useTor
       ? await connectViaTorSocks(this.server.host, this.server.port)
       : await this.connectDirect()

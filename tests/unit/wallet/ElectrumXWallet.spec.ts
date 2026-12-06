@@ -1,6 +1,7 @@
 import ElectrumXWallet from '@/walletManager/ElectrumXWallet'
 import AddressInfo from '@/walletManager/models/AddressInfo'
-import { normalizeElectrumServer } from '@/utils/electrumServers'
+import ElectrumXClient from '@/walletManager/electrumx/ElectrumXClient'
+import { getDefaultElectrumServers, normalizeElectrumServer, serializeElectrumServer } from '@/utils/electrumServers'
 
 const receiveAddress = 'test-receive-address'
 const changeAddress = 'test-change-address'
@@ -18,7 +19,7 @@ class TestWallet extends ElectrumXWallet {
   public ping = jest.fn(async () => 'ok')
   public connected = true
 
-  constructor () {
+  constructor (server = normalizeElectrumServer({ host: 'history.test', port: 50002 }), useTor = true) {
     super({
       identifier: 'test-wallet',
       name: 'Test wallet',
@@ -27,8 +28,9 @@ class TestWallet extends ElectrumXWallet {
       color: '',
       paperkey: '',
       passphrase: '',
-      singleAddress: true
-    }, normalizeElectrumServer({ host: 'history.test', port: 50002 }))
+      singleAddress: true,
+      electrumServer: serializeElectrumServer(server)
+    }, server, useTor)
 
     jest.spyOn(this.client, 'getHistory').mockImplementation(this.getHistory)
     jest.spyOn(this.client, 'getBalance').mockImplementation(this.getBalance)
@@ -126,5 +128,71 @@ test('a subscription update refreshes only the affected address', async () => {
     expect(wallet.getTxHistory()[0].blockheight).toBe(100)
   } finally {
     wallet.close()
+  }
+})
+
+test('uses the other bundled server when the preferred server rejects its handshake', async () => {
+  const [preferred, alternate] = getDefaultElectrumServers()
+  const wallet = new TestWallet(preferred)
+  const fallbackPing = jest.spyOn(ElectrumXClient.prototype, 'ping').mockResolvedValue('ok')
+  const fallbackBalance = jest.spyOn(ElectrumXClient.prototype, 'getBalance').mockResolvedValue({ confirmed: 7, unconfirmed: 0 })
+
+  try {
+    wallet.ping.mockRejectedValueOnce(new Error('excessive resource usage'))
+    await wallet.open()
+
+    expect(fallbackPing).toHaveBeenCalledTimes(1)
+    expect(fallbackBalance).toHaveBeenCalledTimes(2)
+    expect(wallet.info?.wallet.electrumServer).toContain(alternate.host)
+    expect(wallet.info?.balance.totalAmount).toBe(14)
+    expect(wallet.getWalletConfig().electrumServer).toBe(serializeElectrumServer(preferred))
+  } finally {
+    wallet.close()
+    fallbackPing.mockRestore()
+    fallbackBalance.mockRestore()
+  }
+})
+
+test('skips the onion fallback when Tor is disabled', async () => {
+  const [preferred, alternate] = getDefaultElectrumServers()
+  const wallet = new TestWallet(preferred, false)
+  const fallbackPing = jest.spyOn(ElectrumXClient.prototype, 'ping').mockRejectedValue(new Error('timed out'))
+
+  try {
+    wallet.ping.mockRejectedValueOnce(new Error('excessive resource usage'))
+    await expect(wallet.open()).rejects.toThrow(alternate.host)
+    expect(wallet.ping).toHaveBeenCalledTimes(1)
+    expect(fallbackPing).toHaveBeenCalledTimes(1)
+    expect(wallet.info?.wallet.electrumConnected).toBe(false)
+  } finally {
+    wallet.close()
+    fallbackPing.mockRestore()
+  }
+})
+
+test('uses the onion service on TCP port 50001 when both SSL servers fail', async () => {
+  const [preferred, alternate, onion] = getDefaultElectrumServers()
+  const wallet = new TestWallet(preferred)
+  const attempted = [] as string[]
+  const fallbackPing = jest.spyOn(ElectrumXClient.prototype, 'ping').mockImplementation(async function (this: ElectrumXClient) {
+    const server = this.getServer()
+    attempted.push(serializeElectrumServer(server))
+    if (server.host === alternate.host) {
+      throw new Error('timed out')
+    }
+    return 'ok'
+  })
+  const fallbackBalance = jest.spyOn(ElectrumXClient.prototype, 'getBalance').mockResolvedValue({ confirmed: 7, unconfirmed: 0 })
+
+  try {
+    wallet.ping.mockRejectedValueOnce(new Error('excessive resource usage'))
+    await wallet.open()
+    expect(attempted).toEqual([serializeElectrumServer(alternate), `tcp://${onion.host}:50001`])
+    expect(wallet.info?.wallet.electrumServer).toBe(`${onion.host}:50001 (TCP)`)
+    expect(wallet.info?.balance.totalAmount).toBe(14)
+  } finally {
+    wallet.close()
+    fallbackPing.mockRestore()
+    fallbackBalance.mockRestore()
   }
 })

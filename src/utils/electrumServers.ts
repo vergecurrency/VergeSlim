@@ -26,13 +26,17 @@ const DEFAULT_ELECTRUM_SERVERS: ElectrumServerConfig[] = [
   },
   {
     id: 'electrumx-Tor',
-    label: 'electrumx-Tor',
+    label: 'ElectrumX Tor (.onion)',
     host: 'j24ru5qhxuzw3iq6kxhwpxdg4ulzipziflbxsysmo6znsv4i4vaiqmid.onion',
     port: 50001,
     protocol: 'tcp',
     source: 'default'
   }
 ]
+
+export const isOnionElectrumServer = (server: ElectrumServerConfig): boolean => {
+  return server.host.toLowerCase().replace(/\.$/, '').endsWith('.onion')
+}
 
 const ELECTRUM_SERVER_ID_PATTERN = /^[a-z0-9-]+$/i
 
