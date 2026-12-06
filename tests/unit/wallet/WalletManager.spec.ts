@@ -1,5 +1,6 @@
 import WalletManager from '@/walletManager/WalletManager'
 import ManagerConfig, { WalletConfigItem } from '@/walletManager/ManagerConfig'
+import ElectrumXWallet from '@/walletManager/ElectrumXWallet'
 // @ts-ignore
 import Client from 'bitcore-wallet-client-xvg'
 
@@ -46,4 +47,43 @@ test('VWS wallet is still loaded when opening fails during startup', async () =>
 
   expect(manager.getWallets()).toHaveLength(1)
   expect(manager.getWallet('12344')).toBeDefined()
+})
+
+test('defers ElectrumX startup to the sequential hydration pass', async () => {
+  class TestManager extends WalletManager {
+    protected startTicker (): void {}
+
+    public hydrate (): Promise<void> {
+      return this.fetchWallets()
+    }
+  }
+
+  const manager = new TestManager()
+  const config = {
+    ...STATIC_TEST_WALLETS[0],
+    backend: 'electrumx' as const,
+    electrumServer: 'ssl://startup.test:50002'
+  }
+  let finishFirst!: () => void
+  const firstSync = new Promise<void>(resolve => { finishFirst = resolve })
+  const open = jest.spyOn(ElectrumXWallet.prototype, 'open')
+  const sync = jest.spyOn(ElectrumXWallet.prototype, 'syncPeriodically')
+    .mockReturnValueOnce(firstSync)
+    .mockResolvedValue(undefined)
+
+  try {
+    await manager.boot(new ManagerConfig([config, { ...config, identifier: 'second' }]))
+    expect(manager.getWallets()).toHaveLength(2)
+    expect(open).not.toHaveBeenCalled()
+
+    const hydration = manager.hydrate()
+    expect(sync).toHaveBeenCalledTimes(1)
+    finishFirst()
+    await hydration
+    expect(sync).toHaveBeenCalledTimes(2)
+  } finally {
+    finishFirst()
+    open.mockRestore()
+    sync.mockRestore()
+  }
 })

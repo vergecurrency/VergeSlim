@@ -149,6 +149,7 @@ export default class ElectrumXWallet {
         await this.refreshWalletState()
       }
       await this.fetchTxHistory()
+      await this.txClassificationPromise
       if (this.client === client) {
         this.nextFullSyncAt = Date.now() + FULL_SYNC_INTERVAL_MS
       }

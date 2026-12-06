@@ -84,3 +84,31 @@ test('closes a rejected handshake and backs off across wallets using the same se
     second.close()
   }
 })
+
+test('shares an in-flight transaction request across clients on the same route', async () => {
+  const server = normalizeElectrumServer({ host: 'shared-transaction.test', port: 50002 })
+  const first = new TestClient(server)
+  const second = new TestClient(server)
+  const direct = new TestClient(server, false)
+  const method = 'blockchain.transaction.get'
+
+  try {
+    await Promise.all([
+      first.getTransaction('abc'),
+      second.getTransaction('abc'),
+      second.getTransaction('abc', false),
+      direct.getTransaction('abc')
+    ])
+
+    expect(first.sockets[0].methods).toEqual(['server.version', method])
+    expect(second.sockets[0].methods).toEqual(['server.version', method])
+    expect(direct.sockets[0].methods).toEqual(['server.version', method])
+
+    await second.getTransaction('abc')
+    expect(second.sockets[0].methods).toEqual(['server.version', method, method])
+  } finally {
+    first.close()
+    second.close()
+    direct.close()
+  }
+})

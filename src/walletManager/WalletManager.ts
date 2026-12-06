@@ -170,13 +170,8 @@ export default class WalletManager {
 
   protected async initializeWallet (walletConfig: WalletConfigItem): Promise<Wallet | ElectrumXWallet> {
     if (walletConfig.backend === 'electrumx') {
-      const wallet = new ElectrumXWallet(walletConfig, ElectrumXWallet.resolveServerConfig(walletConfig), this.torEnabled)
-      Log.info(`Starting ElectrumX wallet "${walletConfig.name}"`)
-      this.retryStartupOperation(`connect wallet "${walletConfig.name}"`, () => wallet.open())
-        .catch((error) => {
-          Log.warn(`ElectrumX wallet "${walletConfig.name}" will stay queued for later sync: ${error}`)
-        })
-      return wallet
+      // The initial ticker pass hydrates ElectrumX wallets one at a time.
+      return new ElectrumXWallet(walletConfig, ElectrumXWallet.resolveServerConfig(walletConfig), this.torEnabled)
     }
 
     const vwc = this.getClient(walletConfig)

@@ -71,6 +71,7 @@ interface ElectrumRequestQueue {
   active: number
   waiting: Array<() => void>
   retryAfter: number
+  transactionRequests: Map<string, Promise<ElectrumTransaction | string>>
 }
 
 type ElectrumSubscriptionHandler = (address: string, status: string | null) => void
@@ -168,7 +169,23 @@ export default class ElectrumXClient {
   }
 
   public async getTransaction (txid: string, verbose: boolean = true): Promise<ElectrumTransaction | string> {
-    return this.request<ElectrumTransaction | string>('blockchain.transaction.get', [txid, verbose])
+    if (this.closed) {
+      throw new Error('ElectrumX client closed')
+    }
+
+    const { transactionRequests } = this.getRequestQueue()
+    const key = `${txid.toLowerCase()}:${verbose}`
+    const pending = transactionRequests.get(key)
+    if (pending) {
+      return pending
+    }
+
+    const request = this.request<ElectrumTransaction | string>('blockchain.transaction.get', [txid, verbose])
+      .finally(() => {
+        transactionRequests.delete(key)
+      })
+    transactionRequests.set(key, request)
+    return request
   }
 
   public async estimateFee (targetBlocks: number = 1): Promise<number> {
@@ -257,7 +274,8 @@ export default class ElectrumXClient {
     const queue = {
       active: 0,
       waiting: [],
-      retryAfter: 0
+      retryAfter: 0,
+      transactionRequests: new Map<string, Promise<ElectrumTransaction | string>>()
     }
 
     ElectrumXClient.requestQueues.set(queueKey, queue)
