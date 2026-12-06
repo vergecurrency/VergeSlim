@@ -51,6 +51,8 @@ export default class ElectrumXWallet {
   protected refreshPromise: Promise<Info> | null
   protected txHistoryPromise: Promise<Tx[]> | null
   protected txClassificationPromise: Promise<void> | null
+  protected classifiedTransactions = new Map<string, number>()
+  protected classifiedAddressKey = ''
   protected subscribedAddresses: Set<string>
   protected subscriptionRefreshTimer: NodeJS.Timeout | null
   protected subscriptionStartTimer: NodeJS.Timeout | null
@@ -115,7 +117,6 @@ export default class ElectrumXWallet {
 
   public async status (): Promise<Info> {
     if (this.isSyncingTransactions() && this.info?.wallet.electrumConnected) {
-      this.setElectrumConnectionState(true, true)
       return this.info
     }
 
@@ -133,6 +134,7 @@ export default class ElectrumXWallet {
   public async scan (): Promise<boolean> {
     this.hasScannedAddressSpace = false
     this.transactionDetails.clear()
+    this.classifiedTransactions.clear()
     this.utxoCache = []
     this.markConfigDirty()
     await this.refreshWalletState()
@@ -142,6 +144,11 @@ export default class ElectrumXWallet {
   public async fetchTxHistory (): Promise<Tx[]> {
     if (this.txHistoryPromise) {
       return this.txHistoryPromise
+    }
+
+    if (this.txClassificationPromise) {
+      await this.txClassificationPromise
+      return this.fetchTxHistory()
     }
 
     this.txHistoryPromise = this.fetchTxHistoryInternal()
@@ -381,14 +388,31 @@ export default class ElectrumXWallet {
     this.markConfigDirty()
   }
 
-  public setElectrumServer (server: ElectrumServerConfig): void {
+  public async setElectrumServer (server: ElectrumServerConfig): Promise<void> {
+    if (serializeElectrumServer(this.client.getServer()) === serializeElectrumServer(server)) {
+      return
+    }
+
+    this.close()
+    await Promise.allSettled([this.refreshPromise, this.txHistoryPromise])
+    await this.txClassificationPromise
     this.client = new ElectrumXClient(server, this.useTor)
     this.hasScannedAddressSpace = false
-    this.subscribedAddresses.clear()
-    this.clearSubscriptionStartTimer()
+    this.classifiedTransactions.clear()
+    this.transactionDetails.clear()
     this.walletConfig.electrumServer = serializeElectrumServer(server)
     this.setElectrumConnectionState(false)
     this.markConfigDirty()
+  }
+
+  public close (): void {
+    this.client.close()
+    this.subscribedAddresses.clear()
+    this.clearSubscriptionStartTimer()
+    if (this.subscriptionRefreshTimer) {
+      clearTimeout(this.subscriptionRefreshTimer)
+      this.subscriptionRefreshTimer = null
+    }
   }
 
   public getExportConfig (): object {
@@ -493,7 +517,8 @@ export default class ElectrumXWallet {
           singleAddress: this.walletConfig.singleAddress === true,
           supportsSending: true,
           electrumConnected: true,
-          electrumSyncing: false,
+          electrumSyncing: this.isSyncingTransactions(),
+          electrumSyncingHistory: this.isSyncingTransactions(),
           electrumServer: this.getElectrumServerLabel()
         }
       }
@@ -507,7 +532,7 @@ export default class ElectrumXWallet {
   }
 
   protected async fetchTxHistoryInternal (): Promise<Tx[]> {
-    this.setElectrumConnectionState(true, true)
+    this.setElectrumConnectionState(this.info?.wallet.electrumConnected === true, true, true)
 
     const walletAddresses = await this.ensureAddressSpace()
     const addressByValue = new Map(walletAddresses.map(address => [address.address, address]))
@@ -529,12 +554,27 @@ export default class ElectrumXWallet {
       }
     }
 
-    const nextTransactions: Tx[] = []
+    const addressKey = [...walletAddressSet].sort().join(',')
+    if (addressKey !== this.classifiedAddressKey) {
+      this.classifiedAddressKey = addressKey
+      this.classifiedTransactions.clear()
+    }
+
+    const displayed = new Map(this.transactions.filter(transaction => historyMap.has(transaction.txid)).map(transaction => [transaction.txid, transaction]))
     const transactionDetailsByHash = new Map<string, ElectrumTransaction>()
 
-    this.transactions = []
+    for (const [txid, height] of this.classifiedTransactions) {
+      const entry = historyMap.get(txid)
+      if (!entry || entry.height !== height) {
+        this.classifiedTransactions.delete(txid)
+        this.transactionDetails.delete(txid)
+      }
+    }
+
+    this.transactions = Array.from(displayed.values())
 
     const historyEntries = Array.from(historyMap.values())
+      .filter(entry => !this.classifiedTransactions.has(entry.txHash))
       .sort((left, right) => {
         if (left.height === right.height) {
           return left.txHash.localeCompare(right.txHash)
@@ -557,16 +597,18 @@ export default class ElectrumXWallet {
         transactionDetailsByHash.set(entry.txHash, transactionDetails)
         const provisionalTransaction = this.buildProvisionalTransaction(entry, transactionDetails, walletAddressSet, addressByValue)
 
-        if (provisionalTransaction) {
-          nextTransactions.push(provisionalTransaction)
-          this.transactions = [...nextTransactions].sort((left, right) => right.time - left.time)
+        if (provisionalTransaction && !displayed.has(entry.txHash)) {
+          displayed.set(entry.txHash, provisionalTransaction)
+          this.transactions = Array.from(displayed.values()).sort((left, right) => right.time - left.time)
         }
       } catch (error) {
         Log.warn(`Unable to load ElectrumX transaction ${entry.txHash}: ${String(error)}`)
       }
     }))
 
-    this.startTransactionClassification(historyEntries, walletAddressSet, addressByValue, transactionDetailsByHash)
+    if (historyEntries.length > 0) {
+      this.startTransactionClassification(historyEntries, walletAddressSet, addressByValue, transactionDetailsByHash)
+    }
     this.scheduleAddressSubscriptions(walletAddresses)
 
     return this.transactions
@@ -616,6 +658,7 @@ export default class ElectrumXWallet {
         }
 
         this.transactions = existingTransactions.sort((left, right) => right.time - left.time)
+        this.classifiedTransactions.set(entry.txHash, entry.height)
       } catch (error) {
         Log.warn(`Unable to classify ElectrumX transaction ${entry.txHash}: ${String(error)}`)
       }
@@ -626,7 +669,7 @@ export default class ElectrumXWallet {
     return Boolean(this.txHistoryPromise || this.txClassificationPromise)
   }
 
-  protected setElectrumConnectionState (connected: boolean, syncing: boolean = false): void {
+  protected setElectrumConnectionState (connected: boolean, syncing: boolean = false, syncingHistory: boolean = false): void {
     const currentBalance = this.info?.balance || {
       totalAmount: 0,
       lockedAmount: 0,
@@ -648,6 +691,7 @@ export default class ElectrumXWallet {
         supportsSending: true,
         electrumConnected: connected,
         electrumSyncing: connected && syncing,
+        electrumSyncingHistory: connected && syncingHistory,
         electrumServer: this.getElectrumServerLabel()
       }
     }
@@ -697,6 +741,7 @@ export default class ElectrumXWallet {
   }
 
   protected subscribeToAddressChanges (addresses: AddressInfo[]): void {
+    const client = this.client
     addresses.forEach((address, index) => {
       if (this.subscribedAddresses.has(address.address)) {
         return
@@ -704,11 +749,17 @@ export default class ElectrumXWallet {
 
       this.subscribedAddresses.add(address.address)
       setTimeout(() => {
-        this.client.subscribeAddress(address.address, changedAddress => {
+        if (this.client !== client) {
+          return
+        }
+
+        client.subscribeAddress(address.address, changedAddress => {
           this.handleSubscribedAddressChange(changedAddress)
         }).catch(error => {
-          this.subscribedAddresses.delete(address.address)
-          Log.warn(`Unable to subscribe ElectrumX address ${address.address}: ${String(error)}`)
+          if (this.client === client) {
+            this.subscribedAddresses.delete(address.address)
+            Log.warn(`Unable to subscribe ElectrumX address: ${String(error)}`)
+          }
         })
       }, index * 150)
     })

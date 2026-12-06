@@ -11,6 +11,7 @@ export default interface Info {
     supportsSending?: boolean
     electrumConnected?: boolean
     electrumSyncing?: boolean
+    electrumSyncingHistory?: boolean
     electrumServer?: string
   }
 }

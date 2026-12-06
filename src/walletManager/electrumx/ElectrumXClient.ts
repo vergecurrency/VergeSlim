@@ -57,6 +57,7 @@ export interface ElectrumTransaction {
 const MAX_IN_FLIGHT_REQUESTS = 4
 const CONNECTION_TIMEOUT_MS = 12000
 const REQUEST_TIMEOUT_MS = 45000
+const RESOURCE_LIMIT_COOLDOWN_MS = 120000
 
 interface PendingElectrumRequest {
   method: string
@@ -68,6 +69,7 @@ interface PendingElectrumRequest {
 interface ElectrumRequestQueue {
   active: number
   waiting: Array<() => void>
+  retryAfter: number
 }
 
 type ElectrumSubscriptionHandler = (address: string, status: string | null) => void
@@ -86,6 +88,7 @@ export default class ElectrumXClient {
   protected subscriptionAddresses: Map<string, string>
   protected activeSubscriptions: Set<string>
   protected subscriptionRequests: Map<string, Promise<void>>
+  protected closed = false
 
   constructor (server: ElectrumServerConfig, useTor: boolean = true) {
     this.server = server
@@ -157,6 +160,14 @@ export default class ElectrumXClient {
     return this.request<string>('blockchain.transaction.broadcast', [rawTransaction])
   }
 
+  public close (): void {
+    this.closed = true
+    this.subscriptionHandlers.clear()
+    this.subscriptionAddresses.clear()
+    this.subscriptionStatuses.clear()
+    this.dropSocket(new Error('ElectrumX client closed'))
+  }
+
   public async subscribeAddress (
     address: string,
     handler: ElectrumSubscriptionHandler
@@ -167,9 +178,7 @@ export default class ElectrumXClient {
     this.subscriptionHandlers.set(scriptHash, handlers)
     this.subscriptionAddresses.set(scriptHash, address)
 
-    await this.ensureSubscription(scriptHash)
-
-    return () => {
+    const unsubscribe = () => {
       const currentHandlers = this.subscriptionHandlers.get(scriptHash)
 
       if (!currentHandlers) {
@@ -180,7 +189,17 @@ export default class ElectrumXClient {
 
       if (currentHandlers.size === 0) {
         this.subscriptionHandlers.delete(scriptHash)
+        this.subscriptionAddresses.delete(scriptHash)
+        this.subscriptionStatuses.delete(scriptHash)
       }
+    }
+
+    try {
+      await this.ensureSubscription(scriptHash)
+      return unsubscribe
+    } catch (error) {
+      unsubscribe()
+      throw error
     }
   }
 
@@ -189,6 +208,14 @@ export default class ElectrumXClient {
     await this.acquireRequestSlot(queue)
 
     try {
+      if (this.closed) {
+        throw new Error('ElectrumX client closed')
+      }
+
+      if (Date.now() < queue.retryAfter) {
+        throw new Error(`ElectrumX is rate limiting requests to ${this.server.host}:${this.server.port}; retrying after a cooldown`)
+      }
+
       return await task()
     } finally {
       this.releaseRequestSlot(queue)
@@ -196,7 +223,7 @@ export default class ElectrumXClient {
   }
 
   protected getQueueKey (): string {
-    return `${this.server.protocol}:${this.server.host}:${this.server.port}`
+    return `${this.server.protocol}:${this.server.host}:${this.server.port}:${this.useTor}`
   }
 
   protected getRequestQueue (): ElectrumRequestQueue {
@@ -209,7 +236,8 @@ export default class ElectrumXClient {
 
     const queue = {
       active: 0,
-      waiting: []
+      waiting: [],
+      retryAfter: 0
     }
 
     ElectrumXClient.requestQueues.set(queueKey, queue)
@@ -259,11 +287,22 @@ export default class ElectrumXClient {
       return pendingRequest
     }
 
-    const request = this.request<string | null>('blockchain.scripthash.subscribe', [scriptHash])
-      .then(status => {
-        this.subscriptionStatuses.set(scriptHash, status)
+    const request = this.queueRequest(async () => {
+      const socket = await this.ensureSocket()
+      if (this.socket !== socket || socket.destroyed || !this.subscriptionHandlers.has(scriptHash)) {
+        return
+      }
+
+      const status = await this.sendSocketRequest<string | null>(socket, 'blockchain.scripthash.subscribe', [scriptHash])
+      if (this.socket === socket && this.subscriptionHandlers.has(scriptHash)) {
         this.activeSubscriptions.add(scriptHash)
-      })
+        if (this.subscriptionStatuses.has(scriptHash)) {
+          this.handleSubscriptionNotification([scriptHash, status])
+        } else {
+          this.subscriptionStatuses.set(scriptHash, status)
+        }
+      }
+    })
       .finally(() => {
         this.subscriptionRequests.delete(scriptHash)
       })
@@ -308,27 +347,36 @@ export default class ElectrumXClient {
   }
 
   protected async ensureSocket (): Promise<net.Socket | tls.TLSSocket> {
-    if (this.socket && !this.socket.destroyed) {
-      return this.socket
-    }
-
     if (this.connectPromise) {
       return this.connectPromise
     }
 
+    if (this.socket && !this.socket.destroyed) {
+      return this.socket
+    }
+
     this.connectPromise = this.createSocket()
       .then(async socket => {
+        if (this.closed) {
+          socket.destroy()
+          throw new Error('ElectrumX client closed')
+        }
+
         this.bindPersistentSocket(socket)
         this.socket = socket
-        this.connectPromise = null
-        Log.info(`ElectrumX connected ${this.server.host}:${this.server.port} (${this.server.protocol})`)
-        await this.identifyClient(socket)
-        await this.restoreSubscriptions()
+        try {
+          await this.identifyClient(socket)
+        } catch (error) {
+          this.dropSocket(error as Error)
+          throw error
+        }
+
+        // Restoring subscriptions uses the same request slots as the callers waiting for this handshake.
+        this.restoreSubscriptions(socket).catch(error => Log.warn(`Unable to restore ElectrumX subscriptions: ${String(error)}`))
         return socket
       })
-      .catch(error => {
+      .finally(() => {
         this.connectPromise = null
-        throw error
       })
 
     return this.connectPromise
@@ -339,15 +387,13 @@ export default class ElectrumXClient {
     Log.info(`ElectrumX identified client with ${this.server.host}:${this.server.port}`)
   }
 
-  protected async restoreSubscriptions (): Promise<void> {
-    const scriptHashes = Array.from(this.subscriptionHandlers.keys())
-
-    if (scriptHashes.length === 0) {
-      return
+  protected async restoreSubscriptions (socket: net.Socket): Promise<void> {
+    for (const scriptHash of this.subscriptionHandlers.keys()) {
+      if (this.socket !== socket || socket.destroyed) {
+        return
+      }
+      await this.ensureSubscription(scriptHash)
     }
-
-    await Promise.all(scriptHashes.map(scriptHash => this.ensureSubscription(scriptHash)))
-    Log.info(`ElectrumX restored ${scriptHashes.length} subscriptions with ${this.server.host}:${this.server.port}`)
   }
 
   protected bindPersistentSocket (socket: net.Socket | tls.TLSSocket): void {
@@ -403,8 +449,14 @@ export default class ElectrumXClient {
       clearTimeout(pending.timeout)
 
       if (parsed.error) {
-        Log.warn(`ElectrumX request ${pending.method} rejected by ${this.server.host}:${this.server.port}: ${parsed.error.message || 'unknown error'}`)
-        pending.reject(new Error(parsed.error.message || `ElectrumX ${pending.method} failed`))
+        const error = new Error(parsed.error.message || `ElectrumX ${pending.method} failed`)
+        Log.warn(`ElectrumX request ${pending.method} rejected by ${this.server.host}:${this.server.port}: ${error.message}`)
+        pending.reject(error)
+        if (/excessive resource usage/i.test(error.message)) {
+          this.getRequestQueue().retryAfter = Date.now() + RESOURCE_LIMIT_COOLDOWN_MS
+          this.dropSocket(error)
+          return
+        }
         continue
       }
 
@@ -450,8 +502,6 @@ export default class ElectrumXClient {
     this.socket = null
     this.responseBuffer = ''
     this.activeSubscriptions.clear()
-    this.subscriptionStatuses.clear()
-    this.subscriptionRequests.clear()
 
     if (socket) {
       socket.removeAllListeners()

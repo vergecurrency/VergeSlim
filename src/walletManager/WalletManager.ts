@@ -104,6 +104,9 @@ export default class WalletManager {
     const succeeded = await Keytar.deleteCredentials(Keytar.walletService, wallet.identifier)
 
     if (succeeded) {
+      if (wallet instanceof ElectrumXWallet) {
+        wallet.close()
+      }
       this.wallets.splice(this.wallets.findIndex(w => w === wallet), 1)
     }
 
@@ -118,21 +121,29 @@ export default class WalletManager {
   }
 
   public async reconnectElectrumWallets (server: ElectrumServerConfig): Promise<number> {
+    const wallets = this.wallets.filter((wallet): wallet is ElectrumXWallet => wallet instanceof ElectrumXWallet)
     let updatedWallets = 0
+    let connectionError: unknown
 
-    for (const wallet of this.wallets) {
-      if (!(wallet instanceof ElectrumXWallet)) {
-        continue
+    await Promise.all(wallets.map(wallet => wallet.setElectrumServer(server)))
+
+    for (const wallet of wallets) {
+      try {
+        await wallet.open()
+        await this.persistWalletConfig(wallet.identifier, wallet.getWalletConfig())
+        wallet.acknowledgeConfigPersisted()
+        updatedWallets++
+      } catch (error) {
+        connectionError = error
+        Log.warn(`Unable to reconnect ElectrumX wallet: ${String(error)}`)
       }
-
-      wallet.setElectrumServer(server)
-      await wallet.status()
-      await this.persistWalletConfig(wallet.identifier, wallet.getWalletConfig())
-      wallet.acknowledgeConfigPersisted()
-      updatedWallets++
     }
 
     this.restartTicker()
+
+    if (updatedWallets === 0 && connectionError) {
+      throw connectionError
+    }
 
     return updatedWallets
   }

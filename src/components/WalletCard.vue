@@ -77,6 +77,10 @@ export default {
       return this.wallet.info.wallet.electrumConnected ? 'is-connected' : 'is-disconnected'
     },
     electrumStatusLabel () {
+      if (this.wallet.info.wallet.electrumSyncingHistory) {
+        return 'Connected - loading transaction history'
+      }
+
       if (this.wallet.info.wallet.electrumSyncing) {
         return 'Connected - retrieving wallet info'
       }
