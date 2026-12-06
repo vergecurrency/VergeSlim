@@ -31,6 +31,7 @@
             :wallet="createdWallet || wallet"
             :restore="restore"
             :done="createdWallet !== null"
+            :creating="creatingWallet"
             @create-wallet="createWallet"
             @next="walletCreated"
             @update-wallet="wallet = $event"
@@ -59,6 +60,7 @@ export default {
   data () {
     return {
       activeStep: 0,
+      creatingWallet: false,
       wallet: {
         name: '',
         color: 'retrowave',
@@ -108,7 +110,10 @@ export default {
     },
 
     createWallet () {
-      this.$walletManager.addWallet(this.wallet).then(wallet => {
+      if (this.creatingWallet || this.createdWallet) return
+
+      this.creatingWallet = true
+      return this.$walletManager.addWallet(this.wallet).then(wallet => {
         this.$store.dispatch('addWalletIdentifier', wallet.identifier)
 
         this.createdWallet = wallet
@@ -120,11 +125,10 @@ export default {
         }
 
         this.$buefy.dialog.alert({
-          message: error.toString(),
-          onConfirm: () => {
-            // TODO: decide what to do.
-          }
+          message: error.toString()
         })
+      }).finally(() => {
+        this.creatingWallet = false
       })
     },
 

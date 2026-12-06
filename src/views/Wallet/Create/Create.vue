@@ -125,6 +125,10 @@ export default {
       type: Boolean,
       required: true
     },
+    creating: {
+      type: Boolean,
+      default: false
+    },
 
     skipConfirmation: {
       type: Boolean,
@@ -147,12 +151,14 @@ export default {
       agreedTerm1: false,
       agreedTerm2: false,
       agreedTerm3: false,
-      confirmed: false,
       localSingleAddress: false
     }
   },
 
   computed: {
+    confirmed () {
+      return this.creating || this.done
+    },
     showStaticAddressOption () {
       return this.restore && this.wallet && this.wallet.backend === 'electrumx'
     },
@@ -186,8 +192,6 @@ export default {
     },
 
     createWallet () {
-      this.confirmed = true
-
       this.$emit('create-wallet')
     },
 

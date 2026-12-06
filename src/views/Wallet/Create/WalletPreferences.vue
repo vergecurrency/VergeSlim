@@ -22,6 +22,7 @@
               v-model="name"
               maxlength="15"
             />
+            <p v-if="nameValidationMessage" class="help is-danger">{{ nameValidationMessage }}</p>
           </b-field>
 
           <b-field :label="$i18n.t('createWallet.walletColor')">
@@ -149,6 +150,15 @@ export default {
     },
     nameExists () {
       return this.$walletManager.getWallets().map(wallet => wallet.name).includes(this.wallet.name)
+    },
+    nameValidationMessage () {
+      if (!this.name || !this.nameLongEnough || !this.nameNotTooLong) {
+        return 'Enter a wallet name with 5 to 15 characters.'
+      }
+      if (this.nameExists) {
+        return 'A wallet with this name already exists.'
+      }
+      return ''
     },
     vwsApiValid () {
       return this.backend === 'electrumx' || isValidVwsApiUrl(this.vwsApi)
