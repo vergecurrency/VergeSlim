@@ -1,12 +1,12 @@
 {
   "name": "verge-slim",
-  "version": "26.10.0",
+  "version": "26.12.0",
   "lockfileVersion": 2,
   "requires": true,
   "packages": {
     "": {
       "name": "verge-slim",
-      "version": "26.10.0",
+      "version": "26.12.0",
       "funding": [
         {
           "type": "github",
