@@ -110,6 +110,10 @@ export default class ElectrumXClient {
     return 'ok'
   }
 
+  public isConnected (): boolean {
+    return !!this.socket && !this.socket.destroyed && !this.connectPromise
+  }
+
   public getServer (): ElectrumServerConfig {
     return this.server
   }
@@ -398,7 +402,7 @@ export default class ElectrumXClient {
 
   protected bindPersistentSocket (socket: net.Socket | tls.TLSSocket): void {
     this.responseBuffer = ''
-    socket.setTimeout(60000)
+    socket.setTimeout(5 * 60 * 1000)
 
     socket.on('data', chunk => this.handleSocketData(chunk))
     socket.on('timeout', () => {

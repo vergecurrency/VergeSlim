@@ -270,11 +270,16 @@ export default class WalletManager {
 
     for (const wallet of this.wallets) {
       try {
-        await wallet.status()
-        if (wallet instanceof ElectrumXWallet && wallet.hasPendingConfigChanges()) {
-          await this.persistWalletConfig(wallet.identifier, wallet.getWalletConfig())
-          wallet.acknowledgeConfigPersisted()
+        if (wallet instanceof ElectrumXWallet) {
+          await wallet.syncPeriodically()
+          if (wallet.hasPendingConfigChanges()) {
+            await this.persistWalletConfig(wallet.identifier, wallet.getWalletConfig())
+            wallet.acknowledgeConfigPersisted()
+          }
+          continue
         }
+
+        await wallet.status()
         if (includeTransactions) {
           await Promise.allSettled([
             wallet.fetchTxHistory(),

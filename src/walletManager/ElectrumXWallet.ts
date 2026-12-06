@@ -7,6 +7,7 @@ import SendMaxInfo from '@/walletManager/models/SendMaxInfo'
 import { TxProposal, TxProposalResponse, UnspentOutput } from '@/walletManager/models/TxProposal'
 import { ElectrumDiscoveryState, WalletConfigItem } from '@/walletManager/ManagerConfig'
 import ElectrumXClient, {
+  ElectrumBalance,
   ElectrumHistoryEntry,
   ElectrumListUnspentEntry,
   ElectrumTransaction,
@@ -32,6 +33,8 @@ import WalletUtils from 'bitcore-wallet-client-xvg/lib/common/utils'
 const ADDRESS_GAP_LIMIT = 20
 const MAX_ADDRESS_SCAN = 200
 const ADDRESS_SCAN_BATCH_SIZE = 6
+const FULL_SYNC_INTERVAL_MS = 10 * 60 * 1000
+const KEEPALIVE_INTERVAL_MS = 3 * 60 * 1000
 const FALLBACK_FEE_PER_KB = constants.feePerKb
 const MIN_TX_FEE = constants.feePerKb
 const MAX_FEE_PER_KB = 1000000
@@ -56,6 +59,12 @@ export default class ElectrumXWallet {
   protected subscribedAddresses: Set<string>
   protected subscriptionRefreshTimer: NodeJS.Timeout | null
   protected subscriptionStartTimer: NodeJS.Timeout | null
+  protected nextFullSyncAt = 0
+  protected nextKeepaliveAt = 0
+  protected addressBalances = new Map<string, ElectrumBalance>()
+  protected addressHistories = new Map<string, ElectrumHistoryEntry[]>()
+  protected changedAddresses = new Set<string>()
+  protected subscriptionSyncPromise: Promise<void> | null = null
   public identifier: string
   public name?: string
   public color?: string
@@ -123,6 +132,36 @@ export default class ElectrumXWallet {
     return this.refreshWalletState()
   }
 
+  public async syncPeriodically (): Promise<void> {
+    if (this.subscriptionSyncPromise || this.subscriptionRefreshTimer || this.isSyncingTransactions()) {
+      return
+    }
+
+    if (Date.now() >= this.nextFullSyncAt || !this.client.isConnected() || !this.info?.wallet.electrumConnected) {
+      const client = this.client
+      if (this.refreshPromise) {
+        await this.refreshPromise
+      } else if (this.addressBalances.size === 0 || !this.info?.wallet.electrumConnected || !client.isConnected() || this.nextFullSyncAt !== 0) {
+        await this.refreshWalletState()
+      }
+      await this.fetchTxHistory()
+      if (this.client === client) {
+        this.nextFullSyncAt = Date.now() + FULL_SYNC_INTERVAL_MS
+      }
+      return
+    }
+
+    if (Date.now() >= this.nextKeepaliveAt) {
+      try {
+        await this.client.ping()
+        this.nextKeepaliveAt = Date.now() + KEEPALIVE_INTERVAL_MS
+      } catch (error) {
+        this.setElectrumConnectionState(false)
+        throw error
+      }
+    }
+  }
+
   public async fetchBalance (): Promise<Balance> {
     if (!this.info) {
       await this.refreshWalletState()
@@ -138,20 +177,21 @@ export default class ElectrumXWallet {
     this.utxoCache = []
     this.markConfigDirty()
     await this.refreshWalletState()
+    await this.fetchTxHistory()
     return true
   }
 
-  public async fetchTxHistory (): Promise<Tx[]> {
+  public async fetchTxHistory (useAddressCache = false): Promise<Tx[]> {
     if (this.txHistoryPromise) {
       return this.txHistoryPromise
     }
 
     if (this.txClassificationPromise) {
       await this.txClassificationPromise
-      return this.fetchTxHistory()
+      return this.fetchTxHistory(useAddressCache)
     }
 
-    this.txHistoryPromise = this.fetchTxHistoryInternal()
+    this.txHistoryPromise = this.fetchTxHistoryInternal(useAddressCache)
       .finally(() => {
         this.txHistoryPromise = null
         if (this.info?.wallet.electrumConnected && !this.txClassificationPromise) {
@@ -283,6 +323,7 @@ export default class ElectrumXWallet {
     this.transactionDetails.delete(txid)
     this.utxoCache = []
     this.hasScannedAddressSpace = false
+    this.nextFullSyncAt = 0
 
     return {
       ...proposal,
@@ -394,7 +435,7 @@ export default class ElectrumXWallet {
     }
 
     this.close()
-    await Promise.allSettled([this.refreshPromise, this.txHistoryPromise])
+    await Promise.allSettled([this.refreshPromise, this.txHistoryPromise, this.subscriptionSyncPromise])
     await this.txClassificationPromise
     this.client = new ElectrumXClient(server, this.useTor)
     this.hasScannedAddressSpace = false
@@ -408,6 +449,11 @@ export default class ElectrumXWallet {
   public close (): void {
     this.client.close()
     this.subscribedAddresses.clear()
+    this.changedAddresses.clear()
+    this.addressBalances.clear()
+    this.addressHistories.clear()
+    this.nextFullSyncAt = 0
+    this.nextKeepaliveAt = 0
     this.clearSubscriptionStartTimer()
     if (this.subscriptionRefreshTimer) {
       clearTimeout(this.subscriptionRefreshTimer)
@@ -454,12 +500,12 @@ export default class ElectrumXWallet {
     return createElectrumAccountPrivateKey(this.walletConfig.paperkey, this.walletConfig.mnemonicPassphrase || '')
   }
 
-  protected async refreshWalletState (): Promise<Info> {
+  protected async refreshWalletState (useAddressCache = false): Promise<Info> {
     if (this.refreshPromise) {
       return this.refreshPromise
     }
 
-    this.refreshPromise = this.refreshWalletStateInternal()
+    this.refreshPromise = this.refreshWalletStateInternal(useAddressCache)
       .finally(() => {
         this.refreshPromise = null
       })
@@ -467,15 +513,20 @@ export default class ElectrumXWallet {
     return this.refreshPromise
   }
 
-  protected async refreshWalletStateInternal (): Promise<Info> {
+  protected async refreshWalletStateInternal (useAddressCache: boolean): Promise<Info> {
     try {
-      await this.client.ping()
+      if (!useAddressCache || !this.client.isConnected()) {
+        await this.client.ping()
+        this.nextKeepaliveAt = Date.now() + KEEPALIVE_INTERVAL_MS
+      }
       this.setElectrumConnectionState(true, true)
 
       const activeAddresses = await this.ensureAddressSpace()
 
       const balanceByAddress = await Promise.all(activeAddresses.map(async address => {
-        const balance = await this.client.getBalance(address.address)
+        const cached = useAddressCache && this.addressBalances.get(address.address)
+        const balance = cached || await this.client.getBalance(address.address)
+        this.addressBalances.set(address.address, balance)
         return {
           address,
           amount: Number(balance.confirmed || 0) + Number(balance.unconfirmed || 0),
@@ -531,7 +582,7 @@ export default class ElectrumXWallet {
     }
   }
 
-  protected async fetchTxHistoryInternal (): Promise<Tx[]> {
+  protected async fetchTxHistoryInternal (useAddressCache: boolean): Promise<Tx[]> {
     this.setElectrumConnectionState(this.info?.wallet.electrumConnected === true, true, true)
 
     const walletAddresses = await this.ensureAddressSpace()
@@ -539,13 +590,15 @@ export default class ElectrumXWallet {
     const walletAddressSet = new Set(walletAddresses.map(address => address.address))
     const historyMap = new Map<string, ElectrumHistoryEntry>()
 
-    const historyResults = await Promise.all(walletAddresses.map(async address => ({
-      address,
-      historyEntries: await this.client.getHistory(address.address)
-    })))
+    const historyResults = await Promise.all(walletAddresses.map(async ({ address }) => {
+      const cached = useAddressCache && this.addressHistories.get(address)
+      const history = cached || await this.client.getHistory(address)
+      this.addressHistories.set(address, history)
+      return history
+    }))
 
-    for (const result of historyResults) {
-      for (const entry of result.historyEntries) {
+    for (const history of historyResults) {
+      for (const entry of history) {
         const current = historyMap.get(entry.txHash)
 
         if (!current || current.height < entry.height) {
@@ -766,20 +819,43 @@ export default class ElectrumXWallet {
   }
 
   protected handleSubscribedAddressChange (address: string): void {
-    Log.info(`ElectrumX subscription changed for ${address}`)
+    this.changedAddresses.add(address)
+    this.scheduleSubscriptionRefresh()
+  }
 
-    if (this.subscriptionRefreshTimer) {
-      clearTimeout(this.subscriptionRefreshTimer)
+  protected scheduleSubscriptionRefresh (): void {
+    if (this.subscriptionRefreshTimer || this.subscriptionSyncPromise || this.changedAddresses.size === 0) {
+      return
     }
 
     this.subscriptionRefreshTimer = setTimeout(() => {
       this.subscriptionRefreshTimer = null
-      this.refreshWalletState()
-        .then(() => this.fetchTxHistory())
+      this.subscriptionSyncPromise = this.refreshChangedAddresses()
         .catch(error => {
+          this.nextFullSyncAt = Date.now()
           Log.warn(`Unable to refresh ElectrumX wallet after subscription update: ${String(error)}`)
         })
+        .finally(() => {
+          this.subscriptionSyncPromise = null
+          this.scheduleSubscriptionRefresh()
+        })
     }, 1000)
+  }
+
+  protected async refreshChangedAddresses (): Promise<void> {
+    await Promise.allSettled([this.refreshPromise, this.txHistoryPromise])
+    await this.txClassificationPromise
+    if (this.changedAddresses.size === 0) {
+      return
+    }
+
+    for (const address of this.changedAddresses) {
+      this.addressBalances.delete(address)
+      this.addressHistories.delete(address)
+    }
+    this.changedAddresses.clear()
+    await this.refreshWalletState(true)
+    await this.fetchTxHistory(true)
   }
 
   protected async discoverAddresses (change: 0 | 1): Promise<AddressInfo[]> {
