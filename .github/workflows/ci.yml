@@ -356,7 +356,11 @@ jobs:
             # Check the shipped signatures: the CI re-signing step can replace entitlements.
             for bundle in "$APP_PATH" "$APP_PATH"/Contents/Frameworks/*' Helper (Renderer).app'; do
               signed_plist="$RUNNER_TEMP/signed-entitlements.plist"
-              codesign --display --arch arm64 --entitlements - "$bundle" > "$signed_plist"
+              codesign --display --arch arm64 --entitlements - --xml "$bundle" > "$signed_plist"
+              if ! plutil -lint "$signed_plist"; then
+                echo "::error::Could not parse signed entitlements for $bundle"
+                exit 1
+              fi
               if [ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.allow-jit' "$signed_plist")" != true ]; then
                 echo "::error::Missing allow-jit entitlement on $bundle"
                 exit 1
