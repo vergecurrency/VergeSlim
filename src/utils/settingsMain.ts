@@ -3,6 +3,7 @@ import path from 'path'
 import { pathToFileURL } from 'url'
 import Log from 'electron-log'
 import constants from './constants'
+import { createRecoveryCopier } from './recoveryClipboard'
 
 export function registerSettingsStorage (getWindow: () => BrowserWindow | null, entry: string, devUrl?: string) {
   // Keep the original electron-store file, key and atomic write implementation.
@@ -17,6 +18,11 @@ export function registerSettingsStorage (getWindow: () => BrowserWindow | null, 
     url.hash = ''
     return url.href === expected.href
   }
+  const copyRecovery = createRecoveryCopier(clipboard)
+  ipcMain.handle('wallet-copy-recovery-phrase', async (event, text) => {
+    if (!trusted(event) || typeof text !== 'string' || !text) throw Error('Invalid copy request')
+    await copyRecovery(text)
+  })
   ipcMain.handle('wallet-copy-text', async (event, text, target) => {
     if (!trusted(event) || typeof text !== 'string' || (target !== undefined && target !== 'selection')) throw Error('Invalid copy request')
     const destination = target === 'selection' && process.platform === 'linux' ? clipboard.selection : clipboard

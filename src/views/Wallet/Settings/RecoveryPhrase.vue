@@ -12,6 +12,9 @@
           <strong>{{ recovery.backend === 'vws' ? 'Required VWS passphrase (13th word)' : 'BIP39 passphrase used at import' }}</strong>
           <p class="recovery-passphrase">{{ recovery.passphrase || 'Passphrase unavailable. The words alone cannot restore this VWS wallet.' }}</p>
         </template>
+        <p>Only the recovery words are copied. Clipboard history or other apps may keep a copy.</p>
+        <b-button icon-left="copy" @click="copyPhrase">Copy recovery phrase</b-button>
+        <span role="status">{{ copyStatus }}</span>
       </template>
       <b-button @click="hide">{{ recovery ? 'Hide recovery phrase' : 'Cancel' }}</b-button>
     </template>
@@ -26,7 +29,7 @@ export default {
   components: { PinInput },
   props: { identifier: { type: String, required: true } },
   data () {
-    return { opened: false, busy: false, recovery: null, error: '', attempt: 0 }
+    return { opened: false, busy: false, recovery: null, error: '', copyStatus: '', attempt: 0 }
   },
   watch: {
     isAuthenticated (authenticated) { if (!authenticated) this.hide() },
@@ -44,12 +47,23 @@ export default {
   deactivated () { this.hide() },
   methods: {
     visibilityChanged () { if (document.hidden) this.hide() },
+    async copyPhrase () {
+      if (!this.opened || !this.recovery) return
+      const attempt = this.attempt
+      try {
+        await this.$electron.ipcRenderer.invoke('wallet-copy-recovery-phrase', this.recovery.words.join(' '))
+        if (this.attempt === attempt) this.copyStatus = 'Recovery words copied.'
+      } catch {
+        if (this.attempt === attempt) this.copyStatus = 'Could not copy recovery words.'
+      }
+    },
     hide () {
       clearTimeout(this.hideTimer)
       this.attempt++
       this.opened = false
       this.busy = false
       this.recovery = null
+      this.copyStatus = ''
       this.error = ''
     },
     async reveal (pin) {
