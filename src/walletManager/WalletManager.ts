@@ -111,7 +111,7 @@ export default class WalletManager {
       paperkey,
       mnemonicPassphrase,
       passphrase: '',
-      singleAddress: false
+      singleAddress: true
     }
     const wallet = new ElectrumXWallet(walletConfig, ElectrumXWallet.resolveServerConfig(walletConfig), this.torEnabled)
     await wallet.getAddress()
