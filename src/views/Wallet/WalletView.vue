@@ -147,6 +147,7 @@
 import TransactionRow from '@/components/TransactionRow'
 import Money from '@/components/labels/Money'
 import TxProposalsModal from '@/views/Wallet/TxProposalsModal'
+import { formatHistoryProgress } from '@/utils/electrumHistoryProgress'
 
 export default {
   name: 'wallet-view',
@@ -218,11 +219,11 @@ export default {
     electrumStatusLabel () {
       const progress = this.isElectrumxWallet && this.wallet.info.wallet.electrumHistoryProgress
       if (progress) {
-        return `Checking transaction details (${progress.completed}/${progress.total})`
+        return formatHistoryProgress(progress)
       }
 
       if (this.isElectrumxWallet && this.wallet.info.wallet.electrumSyncingHistory) {
-        return 'ElectrumX connected - loading transaction history'
+        return 'ElectrumX connected - finding wallet addresses'
       }
 
       if (this.electrumSyncing) {

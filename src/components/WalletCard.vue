@@ -25,6 +25,7 @@
 
 <script>
 import Money from '@/components/labels/Money'
+import { formatHistoryProgress } from '@/utils/electrumHistoryProgress'
 
 export default {
   name: 'WalletCard',
@@ -80,11 +81,11 @@ export default {
     electrumStatusLabel () {
       const progress = this.wallet.info.wallet.electrumHistoryProgress
       if (progress) {
-        return `Checking transaction details (${progress.completed}/${progress.total})`
+        return formatHistoryProgress(progress)
       }
 
       if (this.wallet.info.wallet.electrumSyncingHistory) {
-        return 'Connected - loading transaction history'
+        return 'Connected - finding wallet addresses'
       }
 
       if (this.wallet.info.wallet.electrumSyncing) {

@@ -201,6 +201,38 @@ test('uses the onion service on TCP port 50001 when both SSL servers fail', asyn
   }
 })
 
+test('counts address histories and unique transaction requests before classification', async () => {
+  const wallet = new TestWallet()
+  let releaseAddress!: () => void
+  const pendingAddress = new Promise<void>(resolve => { releaseAddress = resolve })
+  let releaseTransaction!: () => void
+  const pendingTransaction = new Promise<void>(resolve => { releaseTransaction = resolve })
+  wallet.getHistory.mockImplementation(async address => {
+    if (address === changeAddress) await pendingAddress
+    return wallet.history
+  })
+  wallet.getTransaction.mockImplementation(async () => {
+    await pendingTransaction
+    return { txid: transactionHash, vin: [], vout: [] }
+  })
+  const history = wallet.fetchTxHistory()
+  try {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(wallet.info?.wallet.electrumHistoryProgress).toEqual({ stage: 'addresses', completed: 1, total: 2 })
+    releaseAddress()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(wallet.info?.wallet.electrumHistoryProgress).toEqual({ stage: 'transactions', completed: 0, total: 1 })
+    expect(wallet.getHistory).toHaveBeenCalledTimes(2)
+    expect(wallet.getTransaction).toHaveBeenCalledTimes(1)
+  } finally {
+    releaseAddress()
+    releaseTransaction()
+    await history
+    await wallet.finishHistory()
+    wallet.close()
+  }
+})
+
 test('reports detail progress after rows are visible and shares duplicate input requests', async () => {
   const wallet = new TestWallet()
   let resolveParent!: (transaction: ElectrumTransaction) => void
@@ -218,7 +250,7 @@ test('reports detail progress after rows are visible and shares duplicate input 
   try {
     await wallet.fetchTxHistory()
     expect(wallet.getTxHistory()).toHaveLength(1)
-    expect(wallet.info?.wallet.electrumHistoryProgress).toEqual({ completed: 0, total: 1 })
+    expect(wallet.info?.wallet.electrumHistoryProgress).toEqual({ stage: 'details', completed: 0, total: 1 })
 
     const duplicate = wallet.readTransaction(parentHash)
     expect(wallet.getTransaction).toHaveBeenCalledTimes(2)

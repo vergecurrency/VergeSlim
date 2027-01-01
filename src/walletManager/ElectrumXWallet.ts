@@ -1,4 +1,5 @@
 import Info from '@/walletManager/models/Info'
+import { ElectrumHistoryProgress } from '@/utils/electrumHistoryProgress'
 import Balance, { BalanceAddress } from '@/walletManager/models/Balance'
 import Tx from '@/walletManager/models/Tx'
 import Log from 'electron-log'
@@ -738,12 +739,15 @@ export default class ElectrumXWallet {
     const walletAddressSet = new Set(walletAddresses.map(address => address.address))
     const historyMap = new Map<string, ElectrumHistoryEntry>()
 
+    let addressesChecked = 0
+    this.setHistoryProgress('addresses', 0, walletAddresses.length)
     const historyResults = await Promise.all(walletAddresses.map(async info => {
       const { address } = info
       const cached = useAddressCache && this.addressHistories.get(address)
       const history = cached || await this.client.getHistory(address)
       this.addressHistories.set(address, history)
       if (history.length) this.notePqHistory(info)
+      this.setHistoryProgress('addresses', ++addressesChecked, walletAddresses.length)
       return history
     }))
 
@@ -794,6 +798,8 @@ export default class ElectrumXWallet {
         return right.height - left.height
       })
 
+    let requestsFinished = 0
+    this.setHistoryProgress('transactions', 0, historyEntries.length)
     await Promise.all(historyEntries.map(async entry => {
       try {
         const transactionDetails = await this.getTransactionDetails(entry.txHash)
@@ -806,6 +812,8 @@ export default class ElectrumXWallet {
         }
       } catch (error) {
         Log.warn(`Unable to load ElectrumX transaction ${entry.txHash}: ${String(error)}`)
+      } finally {
+        this.setHistoryProgress('transactions', ++requestsFinished, historyEntries.length)
       }
     }))
 
@@ -847,7 +855,7 @@ export default class ElectrumXWallet {
   ): Promise<void> {
     let completed = 0
     const total = historyEntries.length
-    this.setHistoryProgress(completed, total)
+    this.setHistoryProgress('details', completed, total)
     Log.info(`ElectrumX wallet "${this.name}" checking details for ${total} transactions`)
 
     for (const entry of historyEntries) {
@@ -870,17 +878,17 @@ export default class ElectrumXWallet {
       } catch (error) {
         Log.warn(`Unable to classify ElectrumX transaction ${entry.txHash}: ${String(error)}`)
       } finally {
-        this.setHistoryProgress(++completed, total)
+        this.setHistoryProgress('details', ++completed, total)
       }
     }
     Log.info(`ElectrumX wallet "${this.name}" finished checking transaction details`)
   }
 
-  protected setHistoryProgress (completed: number, total: number): void {
-    if (this.info?.wallet.electrumSyncingHistory) {
+  protected setHistoryProgress (stage: ElectrumHistoryProgress['stage'], completed: number, total: number): void {
+    if (total && this.info?.wallet.electrumSyncingHistory) {
       this.info = {
         ...this.info,
-        wallet: { ...this.info.wallet, electrumHistoryProgress: { completed, total } }
+        wallet: { ...this.info.wallet, electrumHistoryProgress: { stage, completed, total } }
       }
     }
   }
