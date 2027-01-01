@@ -2,7 +2,7 @@
   <div v-if="value.txp">
 
     <div class="block">
-      <h3 class="is-size-3 is-family-display section-display-title" v-html="$i18n.t('send.confirm')"/>
+      <h3 class="is-size-3 is-family-display section-display-title">{{ isTestnet ? 'Confirm testnet send' : $i18n.t('send.confirm') }}</h3>
       <p v-html="$i18n.t('send.confirmDescription')"/>
     </div>
 
@@ -27,7 +27,7 @@
         <money :amount="totalAmount" crypto/>
       </div>
     </div>
-    <div class="columns">
+    <div v-if="!isTestnet" class="columns">
       <div class="column has-text-right has-text-weight-bold has-text-primary">
         <money :amount="totalAmount" convert/>
       </div>
@@ -38,7 +38,7 @@
     <div class="columns">
       <div class="column has-text-left" v-html="$i18n.t('send.recipient')" />
       <div class="column has-text-right has-text-weight-bold">
-        <span class="tag is-large is-selectable" :class="{ 'is-family-monospace': !value.resolvedDomain }" v-html="recipientLabel"/>
+        <span class="tag is-large is-selectable" :class="{ 'is-family-monospace': !value.resolvedDomain }">{{ recipientLabel }}</span>
       </div>
     </div>
 
@@ -76,6 +76,9 @@ export default {
   },
 
   computed: {
+    isTestnet () {
+      return this.value.txp.network === 'testnet'
+    },
     recipientLabel () {
       return this.value.recipientLabel || this.value.toAddress
     },

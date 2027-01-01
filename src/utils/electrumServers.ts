@@ -34,6 +34,19 @@ const DEFAULT_ELECTRUM_SERVERS: ElectrumServerConfig[] = [
   }
 ]
 
+export const getTestnetElectrumServer = (): ElectrumServerConfig => ({
+  id: 'testnet-electrum-verge-cloud-tcp',
+  label: 'Verge Testnet',
+  host: 'testnet.electrum-verge.cloud',
+  port: 51001,
+  protocol: 'tcp',
+  source: 'default'
+})
+
+export const isTestnetElectrumHost = (host: string): boolean => (
+  host.toLowerCase().replace(/\.$/, '') === getTestnetElectrumServer().host
+)
+
 export const isOnionElectrumServer = (server: ElectrumServerConfig): boolean => {
   return server.host.toLowerCase().replace(/\.$/, '').endsWith('.onion')
 }

@@ -4,6 +4,18 @@ import Mnemonic from 'bitcore-mnemonic'
 import Bitcore from 'bitcore-lib'
 
 const ACCOUNT_DERIVATION_PATH = "m/44'/77'/0'"
+const TESTNET_ACCOUNT_DERIVATION_PATH = "m/44'/1'/0'"
+
+// bitcore-lib-xvg ships Bitcoin's testnet prefixes. Register Verge's separately.
+export const VERGE_TESTNET = Bitcore.Networks.get('verge-testnet') || Bitcore.Networks.add({
+  name: 'verge-testnet',
+  alias: 'verge-test',
+  pubkeyhash: 115,
+  scripthash: 198,
+  privatekey: 243,
+  xpubkey: 0x043587cf,
+  xprivkey: 0x04358394
+})
 
 export interface DerivedElectrumAddress {
   address: string
@@ -17,27 +29,28 @@ export interface DerivedElectrumPrivateKey {
   privateKey: any
 }
 
-export const getElectrumAccountDerivationPath = (): string => {
-  return ACCOUNT_DERIVATION_PATH
+export const getElectrumAccountDerivationPath = (network = 'livenet'): string => {
+  return network === 'testnet' ? TESTNET_ACCOUNT_DERIVATION_PATH : ACCOUNT_DERIVATION_PATH
 }
 
-export const createElectrumAccountPrivateKey = (mnemonic: string, mnemonicPassphrase: string = '') => {
+export const createElectrumAccountPrivateKey = (mnemonic: string, mnemonicPassphrase = '', network = 'livenet') => {
   const words = String(mnemonic || '').trim()
   const code = new Mnemonic(words)
-  return code.toHDPrivateKey(mnemonicPassphrase || '', 'livenet').deriveChild(ACCOUNT_DERIVATION_PATH)
+  return code.toHDPrivateKey(mnemonicPassphrase || '', network).deriveChild(getElectrumAccountDerivationPath(network))
 }
 
 export const deriveElectrumAddressAt = (
   mnemonic: string,
   mnemonicPassphrase: string,
   change: 0 | 1,
-  index: number
+  index: number,
+  network = 'livenet'
 ): DerivedElectrumAddress => {
-  const accountXPriv = createElectrumAccountPrivateKey(mnemonic, mnemonicPassphrase)
+  const accountXPriv = createElectrumAccountPrivateKey(mnemonic, mnemonicPassphrase, network)
   const childPath = `m/${change}/${index}`
   const childKey = accountXPriv.deriveChild(childPath)
   const publicKey = childKey.publicKey
-  const address = Bitcore.Address.fromPublicKey(publicKey, 'livenet').toString()
+  const address = Bitcore.Address.fromPublicKey(publicKey, network === 'testnet' ? VERGE_TESTNET : 'livenet').toString()
 
   return {
     address,
@@ -66,15 +79,18 @@ export const deriveElectrumPrivateKeyAt = (
 export const deriveElectrumPrivateKeyForPath = (
   mnemonic: string,
   mnemonicPassphrase: string,
-  path: string
+  path: string,
+  network = 'livenet'
 ): DerivedElectrumPrivateKey => {
   const normalizedPath = String(path || '').trim()
   const relativePath = normalizedPath.startsWith('m/') ? normalizedPath : `m/${normalizedPath}`
-  const childKey = createElectrumAccountPrivateKey(mnemonic, mnemonicPassphrase).deriveChild(relativePath)
+  const childKey = createElectrumAccountPrivateKey(mnemonic, mnemonicPassphrase, network).deriveChild(relativePath)
 
   return {
     path: relativePath,
-    privateKey: childKey.privateKey
+    privateKey: network === 'testnet'
+      ? new Bitcore.PrivateKey(childKey.privateKey.toString(), VERGE_TESTNET)
+      : childKey.privateKey
   }
 }
 

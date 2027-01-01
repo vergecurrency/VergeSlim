@@ -37,7 +37,8 @@
               <p>
                 <money class="is-size-3 has-text-weight-dark" :amount="walletTotalAmount" crypto/>
               </p>
-              <p>
+              <p v-if="wallet.isTestnet" class="has-text-warning has-text-weight-semibold">Testnet</p>
+              <p v-else>
                 <money class="is-size-6 has-text-grey has-text-weight-semibold has-line-height-small" :amount="walletTotalAmount" convert/>
               </p>
               <div v-if="isVwsWallet" class="wallet-vws-status">
@@ -225,7 +226,7 @@ export default {
       }
 
       if (this.electrumSyncing) {
-        return 'ElectrumX connected - retrieving wallet info'
+        return this.electrumConnected ? 'ElectrumX connected - retrieving wallet info' : 'Connecting to ElectrumX'
       }
 
       return this.electrumConnected ? 'ElectrumX connected' : 'ElectrumX disconnected'

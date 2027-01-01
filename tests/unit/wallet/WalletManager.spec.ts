@@ -87,3 +87,48 @@ test('defers ElectrumX startup to the sequential hydration pass', async () => {
     sync.mockRestore()
   }
 })
+
+test('syncs testnet independently while keeping each network sequential', async () => {
+  class TestManager extends WalletManager {
+    public stopAndDrain () {
+      this.stopTicker()
+      return Promise.all([this.syncPromise, this.testnetSyncPromise])
+    }
+  }
+
+  const manager = new TestManager()
+  const config = {
+    ...STATIC_TEST_WALLETS[0],
+    backend: 'electrumx' as const,
+    electrumServer: 'ssl://startup.test:50002'
+  }
+  const started: string[] = []
+  let finish!: () => void
+  const blocked = new Promise<void>(resolve => { finish = resolve })
+  const sync = jest.spyOn(ElectrumXWallet.prototype, 'syncPeriodically')
+    .mockImplementation(async function (this: ElectrumXWallet) {
+      started.push(this.identifier)
+      if (this.identifier.endsWith('-first')) await blocked
+    })
+
+  jest.useFakeTimers()
+  try {
+    await manager.boot(new ManagerConfig([
+      { ...config, identifier: 'mainnet-first' },
+      { ...config, identifier: 'mainnet-second' },
+      { ...config, identifier: 'testnet-first', network: 'testnet' },
+      { ...config, identifier: 'testnet-second', network: 'testnet' }
+    ]))
+    jest.advanceTimersByTime(30000)
+    expect(started).toEqual(['testnet-first', 'mainnet-first'])
+
+    finish()
+    await manager.stopAndDrain()
+    expect(started.slice(2).sort()).toEqual(['mainnet-second', 'testnet-second'])
+  } finally {
+    finish()
+    await manager.stopAndDrain()
+    sync.mockRestore()
+    jest.useRealTimers()
+  }
+})

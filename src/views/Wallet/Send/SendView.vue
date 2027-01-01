@@ -1,7 +1,7 @@
 <template>
   <content-view
     :back="backLink"
-    :title="$i18n.t('send.send')"
+    :title="wallet.isTestnet ? 'Send testnet XVG' : $i18n.t('send.send')"
   >
 
     <template slot="section">
@@ -43,6 +43,7 @@ import TransactionSent from '@/views/Wallet/Send/TransactionSent'
 import SendConfirm from '@/views/Wallet/Send/SendConfirm'
 import ContentView from '@/components/layout/ContentView'
 import constants from '@/utils/constants'
+import Log from 'electron-log'
 
 export default {
   name: 'send-view',
@@ -91,7 +92,9 @@ export default {
         outputs: [
           {
             toAddress: this.transaction.toAddress,
-            amount: this.transaction.amount * constants.satoshiDivider
+            amount: this.wallet.isTestnet
+              ? Math.round(this.transaction.amount * constants.satoshiDivider)
+              : this.transaction.amount * constants.satoshiDivider
           }
         ],
         dryRun: false
@@ -105,7 +108,7 @@ export default {
         const translatedMessage = this.$i18n.te(key) ? this.$i18n.t(key) : e.message
 
         this.$buefy.dialog.alert({
-          message: translatedMessage
+          message: this.formatErrorForDialog(translatedMessage)
         })
       }).finally(() => {
         this.preparingTransaction = false
@@ -154,19 +157,28 @@ export default {
         await this.cleanupConflictingProposal()
         this.transaction.txp = null
         this.activeStep = 0
+      } else if (this.wallet.isTestnet) {
+        this.activeStep = 1
       }
 
       this.viewLocked = false
 
       this.$buefy.dialog.alert({
-        message
+        message: this.formatErrorForDialog(message)
       })
+    },
+
+    formatErrorForDialog (message) {
+      if (!this.wallet.isTestnet) return message
+      // Buefy renders dialog messages as HTML, but ElectrumX errors are untrusted text.
+      return String(message).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     },
 
     getSendErrorMessage (error) {
       const message = error && error.message ? error.message : String(error)
 
       if (this.isMempoolConflict(error)) {
+        if (this.wallet.isTestnet) return 'A testnet input is already spent by a pending transaction. The wallet will refresh.'
         return this.$i18n.t('send.errors.MEMPOOL_CONFLICT')
       }
 
@@ -231,8 +243,12 @@ export default {
 
     fetchTransaction () {
       setTimeout(async () => {
-        await this.wallet.status()
-        await this.wallet.fetchTxHistory()
+        try {
+          await this.wallet.status()
+          await this.wallet.fetchTxHistory()
+        } catch (error) {
+          Log.warn('Could not refresh the wallet after sending', error)
+        }
       }, 2500)
     },
 

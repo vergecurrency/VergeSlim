@@ -112,7 +112,7 @@ import NavigationHeader from '@/components/layout/NavigationHeader'
 import FormSection from '@/components/layout/FormSection'
 import FormBox from '@/components/layout/FormBox'
 import VersionBlock from '@/components/VersionBlock'
-import { isOnionElectrumServer, isValidElectrumServer, normalizeElectrumServer } from '@/utils/electrumServers'
+import { isOnionElectrumServer, isTestnetElectrumHost, isValidElectrumServer, normalizeElectrumServer } from '@/utils/electrumServers'
 
 export default {
   name: 'electrum-server-settings-view',
@@ -145,7 +145,7 @@ export default {
       return this.allElectrumServers.filter(server => server.source === 'custom')
     },
     draftValid () {
-      return isValidElectrumServer({
+      return !isTestnetElectrumHost(this.draft.host.trim()) && isValidElectrumServer({
         ...this.draft,
         source: 'custom'
       })
@@ -165,7 +165,7 @@ export default {
     ...mapActions(['removeCustomElectrumServer', 'updateElectrumServerSelection', 'upsertCustomElectrumServer']),
     refreshLiveConnectionStatus () {
       const electrumWallet = this.$walletManager.getWallets().find(wallet => {
-        return wallet && wallet.info && wallet.info.wallet && wallet.info.wallet.backend === 'electrumx'
+        return wallet && !wallet.isTestnet && wallet.info && wallet.info.wallet && wallet.info.wallet.backend === 'electrumx'
       })
 
       if (!electrumWallet || !electrumWallet.info || !electrumWallet.info.wallet) {
@@ -196,8 +196,11 @@ export default {
       this.liveConnectionStatusClass = 'is-pending'
 
       try {
-        this.updateElectrumServerSelection(this.selectedServer.id)
+        if (isTestnetElectrumHost(this.selectedServer.host)) {
+          throw new Error('The testnet server is only used by testnet wallets.')
+        }
         const updatedWallets = await this.$walletManager.reconnectElectrumWallets(this.selectedServer)
+        this.updateElectrumServerSelection(this.selectedServer.id)
         this.refreshLiveConnectionStatus()
         this.$buefy.toast.open({
           message: updatedWallets > 0

@@ -92,7 +92,7 @@ export default class ElectrumXClient {
   protected subscriptionRequests: Map<string, Promise<void>>
   protected closed = false
 
-  constructor (server: ElectrumServerConfig, useTor: boolean = true) {
+  constructor (server: ElectrumServerConfig, useTor: boolean = true, private readonly expectedGenesis?: string) {
     this.server = server
     this.requestCounter = 0
     this.useTor = useTor
@@ -422,6 +422,13 @@ export default class ElectrumXClient {
 
   protected async identifyClient (socket: net.Socket | tls.TLSSocket): Promise<void> {
     await this.sendSocketRequest(socket, 'server.version', ['VergeSlim', '1.4'])
+    if (this.expectedGenesis) {
+      const features = await this.sendSocketRequest<Record<string, unknown>>(socket, 'server.features')
+      const genesisHash = features?.['genesis_hash']
+      if (typeof genesisHash !== 'string' || genesisHash.toLowerCase() !== this.expectedGenesis) {
+        throw new Error('ElectrumX server is not on Verge testnet')
+      }
+    }
     Log.info(`ElectrumX identified client with ${this.server.host}:${this.server.port}`)
   }
 

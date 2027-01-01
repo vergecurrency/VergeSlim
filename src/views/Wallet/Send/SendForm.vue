@@ -26,7 +26,7 @@
                     <input
                       class="input"
                       type="text"
-                      :placeholder="$i18n.t('send.recipientPlaceholder')"
+                      :placeholder="wallet.isTestnet ? 'Recipient testnet XVG address' : $i18n.t('send.recipientPlaceholder')"
                       v-model="toAddress"
                       @input="handleRecipientInput"
                       @blur="resolveRecipientOnBlur"
@@ -172,7 +172,7 @@ export default {
   },
   computed: {
     shouldOfferResolution () {
-      return looksLikeWeb3Domain(this.toAddress)
+      return !this.wallet.isTestnet && looksLikeWeb3Domain(this.toAddress)
     }
   },
   methods: {
@@ -181,6 +181,9 @@ export default {
 
       this.wallet.getSendMaxInfo().then(info => {
         this.amount = info.amount / constants.satoshiDivider
+      }).catch(() => {
+        this.$buefy.toast.open({ message: 'Could not calculate the available amount.', type: 'is-danger' })
+      }).finally(() => {
         this.loadingMax = false
       })
     },
@@ -203,8 +206,8 @@ export default {
       const domain = this.toAddress.trim()
       const normalizedDomain = normalizeWeb3Domain(domain)
 
-      if (!looksLikeWeb3Domain(domain) || this.resolvingRecipient) {
-        return this.toAddress
+      if (!this.shouldOfferResolution || this.resolvingRecipient) {
+        return this.wallet.isTestnet ? domain : this.toAddress
       }
 
       if (this.resolvedDomain === normalizedDomain && this.resolvedAddress) {

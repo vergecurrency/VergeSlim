@@ -21,11 +21,14 @@ import {
 import {
   ElectrumServerConfig,
   getDefaultElectrumServers,
+  getTestnetElectrumServer,
   isOnionElectrumServer,
+  isTestnetElectrumHost,
   normalizeElectrumServer,
   parseElectrumServer,
   serializeElectrumServer
 } from '@/utils/electrumServers'
+import { getTestnetOutputScript, signTestnetTransaction, TESTNET_GENESIS } from '@/walletManager/electrumx/testnet'
 import constants from '@/utils/constants'
 // @ts-ignore
 import Bitcore from 'bitcore-lib'
@@ -96,7 +99,15 @@ export default class ElectrumXWallet {
     this.subscribedAddresses = new Set()
     this.subscriptionRefreshTimer = null
     this.subscriptionStartTimer = null
-    this.client = new ElectrumXClient(normalizeElectrumServer(server), useTor)
+    const selectedServer = this.isTestnet ? getTestnetElectrumServer() : normalizeElectrumServer(server)
+    if (this.isTestnet) {
+      walletConfig.electrumServer = serializeElectrumServer(selectedServer)
+    } else if (isTestnetElectrumHost(selectedServer.host)) {
+      throw new Error('The Verge testnet server cannot be used by a mainnet wallet')
+    }
+    this.client = this.isTestnet
+      ? new ElectrumXClient(selectedServer, useTor, TESTNET_GENESIS)
+      : new ElectrumXClient(selectedServer, useTor)
     this.info = {
       name: this.name || walletConfig.name,
       balance: {
@@ -119,6 +130,10 @@ export default class ElectrumXWallet {
         electrumServer: this.getElectrumServerLabel()
       }
     }
+  }
+
+  public get isTestnet (): boolean {
+    return this.walletConfig.network === 'testnet'
   }
 
   public async create (): Promise<Info> {
@@ -231,11 +246,13 @@ export default class ElectrumXWallet {
     const output = outputs[0]
     const amount = Number(output.amount || 0)
 
-    if (!Bitcore.Address.isValid(output.toAddress, 'livenet')) {
+    if (this.isTestnet) {
+      getTestnetOutputScript(output.toAddress)
+    } else if (!Bitcore.Address.isValid(output.toAddress, 'livenet')) {
       throw new Error('INVALID_ADDRESS: Invalid address')
     }
 
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0 || (this.isTestnet && !Number.isSafeInteger(amount))) {
       throw new Error('The transaction amount must be greater than zero.')
     }
 
@@ -295,6 +312,18 @@ export default class ElectrumXWallet {
   }
 
   public async signTxProposal (proposal: TxProposalResponse, _passphrase: string): Promise<TxProposalResponse> {
+    if (this.isTestnet && (proposal.network !== 'testnet' || proposal.walletId !== this.identifier)) {
+      throw new Error('Transaction proposal belongs to another wallet or network')
+    }
+    if (this.isTestnet) {
+      const signed = signTestnetTransaction(
+        proposal,
+        path => this.getAddressPrivateKey(path),
+        path => this.getAddressPrivateKey(path).toAddress().toString()
+      )
+      return { ...proposal, ...signed, status: 'accepted' }
+    }
+
     const tx = WalletUtils.buildTx(proposal as any)
     const privateKeys = proposal.inputs.map(input => {
       const derived = deriveElectrumPrivateKeyForPath(
@@ -322,6 +351,9 @@ export default class ElectrumXWallet {
   }
 
   public async broadcastTxProposal (proposal: TxProposalResponse): Promise<TxProposalResponse> {
+    if (this.isTestnet && (proposal.network !== 'testnet' || proposal.walletId !== this.identifier)) {
+      throw new Error('Transaction proposal belongs to another wallet or network')
+    }
     const rawTx = (proposal as Record<string, any>).rawTx
 
     if (!rawTx) {
@@ -358,18 +390,28 @@ export default class ElectrumXWallet {
       return staticAddress
     }
 
+    if (this.isTestnet && this.nextExternalIndex >= MAX_ADDRESS_SCAN) {
+      throw new Error('The testnet wallet has reached its receive address limit.')
+    }
     const addressInfo = this.buildAddressInfo(0, this.nextExternalIndex)
     this.nextExternalIndex++
     this.updateElectrumState({
       discoveredExternalCount: this.nextExternalIndex,
       nextExternalIndex: this.nextExternalIndex
     })
-    this.addresses.unshift(addressInfo)
+    if (!this.addresses.some(address => address.address === addressInfo.address)) {
+      this.addresses.unshift(addressInfo)
+    }
     this.subscribeToAddressChanges([addressInfo])
     return addressInfo
   }
 
   public async getMainAddresses (_options: object): Promise<AddressInfo[]> {
+    if (this.isTestnet && this.addresses.length === 0) {
+      this.addresses = Array.from({ length: Math.min(this.nextExternalIndex, MAX_ADDRESS_SCAN) + 1 }, (_, index) => (
+        this.buildAddressInfo(0, index)
+      ))
+    }
     if (this.addresses.length === 0) {
       await this.refreshWalletState()
     }
@@ -440,6 +482,9 @@ export default class ElectrumXWallet {
   }
 
   public async setElectrumServer (server: ElectrumServerConfig): Promise<void> {
+    if (this.isTestnet || isTestnetElectrumHost(server.host)) {
+      throw new Error('The mainnet ElectrumX setting cannot change the testnet server')
+    }
     const selectedServer = serializeElectrumServer(server)
     if (serializeElectrumServer(this.client.getServer()) === selectedServer) {
       if (this.walletConfig.electrumServer !== selectedServer) {
@@ -518,7 +563,13 @@ export default class ElectrumXWallet {
   }
 
   public getAccountPrivateKey () {
-    return createElectrumAccountPrivateKey(this.walletConfig.paperkey, this.walletConfig.mnemonicPassphrase || '')
+    return createElectrumAccountPrivateKey(this.walletConfig.paperkey, this.walletConfig.mnemonicPassphrase || '', this.walletConfig.network)
+  }
+
+  public getAddressPrivateKey (path: string) {
+    return deriveElectrumPrivateKeyForPath(
+      this.walletConfig.paperkey, this.walletConfig.mnemonicPassphrase || '', path, this.walletConfig.network
+    ).privateKey
   }
 
   protected async refreshWalletState (useAddressCache = false): Promise<Info> {
@@ -551,7 +602,7 @@ export default class ElectrumXWallet {
     } catch (error) {
       const current = serializeElectrumServer(client.getServer())
       const servers = getDefaultElectrumServers()
-      if (client.isClosed() || !servers.some(server => serializeElectrumServer(server) === current)) {
+      if (this.isTestnet || client.isClosed() || !servers.some(server => serializeElectrumServer(server) === current)) {
         throw error
       }
 
@@ -596,6 +647,9 @@ export default class ElectrumXWallet {
 
   protected async refreshWalletStateInternal (useAddressCache: boolean): Promise<Info> {
     try {
+      if (this.isTestnet && !this.client.isConnected()) {
+        this.setElectrumConnectionState(false, true)
+      }
       if (!useAddressCache || !this.client.isConnected()) {
         await this.pingElectrumServer()
         this.nextKeepaliveAt = Date.now() + KEEPALIVE_INTERVAL_MS
@@ -842,7 +896,7 @@ export default class ElectrumXWallet {
         singleAddress: this.walletConfig.singleAddress === true,
         supportsSending: true,
         electrumConnected: connected,
-        electrumSyncing: connected && syncing,
+        electrumSyncing: syncing,
         electrumSyncingHistory: connected && syncingHistory,
         electrumServer: this.getElectrumServerLabel()
       }
@@ -958,9 +1012,10 @@ export default class ElectrumXWallet {
   }
 
   protected async discoverAddresses (change: 0 | 1): Promise<AddressInfo[]> {
-    const persistedCount = change === 0
+    const previousCount = change === 0
       ? Number(this.walletConfig.electrumState?.discoveredExternalCount || 0)
       : Number(this.walletConfig.electrumState?.discoveredChangeCount || 0)
+    const persistedCount = this.isTestnet ? Math.min(previousCount, MAX_ADDRESS_SCAN) : previousCount
     const discovered: AddressInfo[] = Array.from({ length: persistedCount }, (_, discoveredIndex) => (
       this.buildAddressInfo(change, discoveredIndex)
     ))
@@ -984,6 +1039,11 @@ export default class ElectrumXWallet {
 
       for (const result of batchResults) {
         if (result.history.length > 0) {
+          if (this.isTestnet) {
+            while (discovered.length < index) {
+              discovered.push(this.buildAddressInfo(change, discovered.length))
+            }
+          }
           discovered.push(result.addressInfo)
           consecutiveUnused = 0
         } else {
@@ -999,6 +1059,12 @@ export default class ElectrumXWallet {
     }
 
     if (change === 0) {
+      // A receive address may have been allocated while discovery awaited the server.
+      if (this.isTestnet) {
+        while (discovered.length < this.nextExternalIndex) {
+          discovered.push(this.buildAddressInfo(change, discovered.length))
+        }
+      }
       this.nextExternalIndex = discovered.length
       this.updateElectrumState({
         discoveredExternalCount: discovered.length,
@@ -1094,6 +1160,10 @@ export default class ElectrumXWallet {
   }
 
   protected estimateTxSize (inputsCount: number, outputsCount: number): number {
+    if (this.isTestnet) {
+      // A PQ multisig destination can be 10 bytes larger than P2PKH change.
+      return 12 + (inputsCount < 253 ? 1 : 3) + 1 + (inputsCount * 149) + (outputsCount * 34) + 10
+    }
     return 10 + (inputsCount * 148) + (outputsCount * 34)
   }
 
@@ -1354,7 +1424,8 @@ export default class ElectrumXWallet {
       this.walletConfig.paperkey,
       this.walletConfig.mnemonicPassphrase || '',
       change,
-      index
+      index,
+      this.walletConfig.network
     )
 
     return {
@@ -1414,6 +1485,9 @@ export default class ElectrumXWallet {
   }
 
   public static resolveServerConfig (walletConfig: WalletConfigItem): ElectrumServerConfig {
+    if (walletConfig.network === 'testnet') {
+      return getTestnetElectrumServer()
+    }
     const parsed = parseElectrumServer(walletConfig.electrumServer)
     if (!parsed) {
       throw new Error('Invalid ElectrumX server configuration for wallet')

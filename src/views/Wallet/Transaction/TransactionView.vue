@@ -2,7 +2,7 @@
   <div>
     <navigation-header
       :back="{ name: 'wallets', params: { walletIdentifier: wallet.identifier, wallet }}"
-      :title="$i18n.t('transaction.transaction')"
+      :title="wallet.isTestnet ? 'Testnet transaction' : $i18n.t('transaction.transaction')"
     />
 
     <div v-if="transaction">
@@ -159,7 +159,7 @@ export default {
     address () {
       const outputsWithAddress = this.transaction.outputs.filter(output => output.address !== 'false') || []
 
-      return outputsWithAddress.shift().address || null
+      return outputsWithAddress.shift()?.address || null
     },
 
     label () {
@@ -174,6 +174,10 @@ export default {
       }
 
       return fallback
+    },
+
+    explorer () {
+      return this.wallet.isTestnet ? 'https://testnet.verge-blockchain.info' : constants.explorer
     },
 
     timestamp () {
@@ -197,11 +201,11 @@ export default {
   },
   methods: {
     showAddressDetails () {
-      this.$electron.shell.openExternal(`${constants.explorer}/address/${this.address}`)
+      this.$electron.shell.openExternal(`${this.explorer}/address/${this.address}`)
     },
 
     showTxidDetails () {
-      this.$electron.shell.openExternal(`${constants.explorer}/tx/${this.transaction.txid}`)
+      this.$electron.shell.openExternal(`${this.explorer}/tx/${this.transaction.txid}`)
     },
 
     copyTxid () {

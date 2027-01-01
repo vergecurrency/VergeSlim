@@ -90,3 +90,17 @@ test('mempool conflicts unlock send view and clear the stale proposal', async ()
     message: 'localized mempool conflict message'
   }))
 })
+
+test('testnet broadcast errors return to confirmation and display the server error as text', async () => {
+  const alert = jest.fn()
+  const wrapper = shallowMount(SendView, {
+    localVue,
+    propsData: { wallet: { isTestnet: true } },
+    mocks: { $i18n: { t: (key: string) => key }, $buefy: { dialog: { alert } } }
+  })
+  await wrapper.setData({ activeStep: 2, viewLocked: true })
+  await (wrapper.vm as any).handleSendFailure(new Error('Rejected <transaction> & input'))
+  expect(wrapper.vm.$data.activeStep).toBe(1)
+  expect(wrapper.vm.$data.viewLocked).toBe(false)
+  expect(alert).toHaveBeenCalledWith({ message: 'Rejected &lt;transaction&gt; &amp; input' })
+})

@@ -1,6 +1,6 @@
 <template>
   <div>
-    <navigation-header :back="{ name: 'wallets', params: { walletIdentifier: wallet.identifier, wallet }}" :title="$i18n.t('receive.receive')"/>
+    <navigation-header :back="{ name: 'wallets', params: { walletIdentifier: wallet.identifier, wallet }}" :title="wallet.isTestnet ? 'Receive testnet XVG' : $i18n.t('receive.receive')"/>
 
     <div class="box is-paddingless">
       <b-tabs v-model="activeTab" :animated="false">
@@ -246,10 +246,10 @@ export default {
         return
       }
 
-      const address = row
-      const bip44PrivateKey = (await this.$walletManager.getDerivedXPrivKey(this.wallet)).derive(address.path)
-      address.publicKey = bip44PrivateKey.publicKey.toString()
-      address.privateKey = bip44PrivateKey.privateKey.toWIF()
+      const key = this.wallet.isTestnet
+        ? this.wallet.getAddressPrivateKey(row.path)
+        : (await this.$walletManager.getDerivedXPrivKey(this.wallet)).derive(row.path).privateKey
+      const address = { ...row, publicKey: key.publicKey.toString(), privateKey: key.toWIF() }
 
       this.$buefy.modal.open({
         component: AddressCopyModal,

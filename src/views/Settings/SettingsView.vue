@@ -68,6 +68,32 @@
         </form-box>
       </form-section>
 
+      <form-section title="Verge testnet">
+        <form-box
+          title="Testnet wallet"
+          description="Use an existing 18-word ElectrumX wallet to create a separate wallet for testnet XVG."
+          :is-narrow="false"
+        >
+          <div v-if="testnetSources.length" class="buttons">
+            <b-select v-model="testnetSource" placeholder="Choose an ElectrumX wallet" icon="wallet">
+              <option v-for="wallet in testnetSources" :key="wallet.identifier" :value="wallet.identifier">
+                {{ wallet.name }}
+              </option>
+            </b-select>
+            <b-button
+              type="is-primary"
+              icon-left="plus"
+              :disabled="!testnetSource || creatingTestnet"
+              :loading="creatingTestnet"
+              @click="createTestnetWallet"
+            >
+              Create testnet wallet
+            </b-button>
+          </div>
+          <p v-else class="has-text-grey">No eligible ElectrumX wallets.</p>
+        </form-box>
+      </form-section>
+
     </div>
 
     <version-block/>
@@ -92,11 +118,16 @@ export default {
   data () {
     return {
       langs: localeNames,
-      currencies: currencies
+      currencies: currencies,
+      testnetSource: null,
+      creatingTestnet: false
     }
   },
 
   computed: {
+    testnetSources () {
+      return this.$walletManager.getTestnetWalletSources()
+    },
     language: {
       get () {
         return this.currentLanguageCode()
@@ -119,7 +150,22 @@ export default {
 
   methods: {
     ...mapGetters(['currentCurrencyCode', 'currentLanguageCode']),
-    ...mapActions(['updateCurrency', 'updateLanguage']),
+    ...mapActions(['addWalletIdentifier', 'updateCurrency', 'updateLanguage']),
+
+    async createTestnetWallet () {
+      if (!this.testnetSource || this.creatingTestnet) return
+      this.creatingTestnet = true
+      try {
+        if (!this.isAuthenticated && !await this.$authManager.showAuthenticationModal()) return
+        const wallet = await this.$walletManager.createTestnetWallet(this.testnetSource)
+        await this.addWalletIdentifier(wallet.identifier)
+        await this.$router.push({ name: 'wallets', params: { walletIdentifier: wallet.identifier, wallet } })
+      } catch (error) {
+        this.$buefy.toast.open({ message: error.message || String(error), type: 'is-danger' })
+      } finally {
+        this.creatingTestnet = false
+      }
+    },
 
     changePin () {
       this.$buefy.modal.open({

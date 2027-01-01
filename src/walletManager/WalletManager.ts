@@ -7,7 +7,7 @@ import Client from 'bitcore-wallet-client-xvg'
 import ManagerConfig, { WalletConfigItem } from '@/walletManager/ManagerConfig'
 import Keytar from '@/utils/keytar'
 import { resolveVwsApiUrl } from '@/utils/vwsApi'
-import { ElectrumServerConfig } from '@/utils/electrumServers'
+import { ElectrumServerConfig, isTestnetElectrumHost } from '@/utils/electrumServers'
 import Timeout = NodeJS.Timeout
 
 const STARTUP_CLIENT_TIMEOUT_MS = 10000
@@ -23,6 +23,7 @@ export default class WalletManager {
   protected ticker?: Timeout
   protected initialHydrationTimer?: Timeout
   protected syncPromise: Promise<void> | null
+  protected testnetSyncPromise: Promise<void> | null = null
   protected statusReporter?: (phase: string) => void
   protected torEnabled: boolean = true
 
@@ -76,6 +77,55 @@ export default class WalletManager {
     return wallet
   }
 
+  public getTestnetWalletSources (): ElectrumXWallet[] {
+    const testnetAccounts = new Set(this.wallets.flatMap(wallet => {
+      if (!(wallet instanceof ElectrumXWallet) || !wallet.isTestnet) return []
+      const { paperkey, mnemonicPassphrase } = wallet.getWalletConfig()
+      return [this.testnetSourceKey(paperkey, mnemonicPassphrase)]
+    }))
+    return this.wallets.filter((wallet): wallet is ElectrumXWallet => {
+      if (!(wallet instanceof ElectrumXWallet) || wallet.isTestnet) return false
+      const { network, paperkey, mnemonicPassphrase } = wallet.getWalletConfig()
+      return network === 'livenet' && paperkey.trim().split(/\s+/).length === 18 &&
+        !testnetAccounts.has(this.testnetSourceKey(paperkey, mnemonicPassphrase))
+    })
+  }
+
+  public async createTestnetWallet (sourceIdentifier: string): Promise<ElectrumXWallet> {
+    const source = this.getTestnetWalletSources().find(wallet => wallet.identifier === sourceIdentifier)
+    if (!source) {
+      throw new Error('Select an 18-word ElectrumX wallet that does not already have a testnet wallet.')
+    }
+    const { paperkey, mnemonicPassphrase, color, coin } = source.getWalletConfig()
+    let name = 'Testnet'
+    for (let suffix = 2; this.wallets.some(wallet => wallet.name === name); suffix++) {
+      name = `Testnet ${suffix}`
+    }
+    const walletConfig: WalletConfigItem = {
+      identifier: this.generateWalletIdentifier(),
+      name,
+      color,
+      coin,
+      backend: 'electrumx',
+      network: 'testnet',
+      paperkey,
+      mnemonicPassphrase,
+      passphrase: '',
+      singleAddress: false
+    }
+    const wallet = new ElectrumXWallet(walletConfig, ElectrumXWallet.resolveServerConfig(walletConfig), this.torEnabled)
+    await wallet.getAddress()
+    await this.persistWalletConfig(wallet.identifier, wallet.getWalletConfig())
+    wallet.acknowledgeConfigPersisted()
+    this.wallets.push(wallet)
+    this.syncTestnetWallets().catch(error => Log.error(String(error)))
+    return wallet
+  }
+
+  protected testnetSourceKey (paperkey: string, mnemonicPassphrase = ''): string {
+    return JSON.stringify([paperkey.normalize('NFKD').trim().split(/\s+/), mnemonicPassphrase.normalize('NFKD')])
+  }
+
   public async updateWallet (identifier: string, wallet: Wallet | ElectrumXWallet): Promise<Wallet | ElectrumXWallet> {
     const walletConfig = await this.getWalletConfig(identifier)
     if (wallet instanceof Wallet) {
@@ -121,7 +171,10 @@ export default class WalletManager {
   }
 
   public async reconnectElectrumWallets (server: ElectrumServerConfig): Promise<number> {
-    const wallets = this.wallets.filter((wallet): wallet is ElectrumXWallet => wallet instanceof ElectrumXWallet)
+    if (isTestnetElectrumHost(server.host)) {
+      throw new Error('Select a mainnet ElectrumX server.')
+    }
+    const wallets = this.wallets.filter((wallet): wallet is ElectrumXWallet => wallet instanceof ElectrumXWallet && !wallet.isTestnet)
     let updatedWallets = 0
     let connectionError: unknown
 
@@ -170,7 +223,7 @@ export default class WalletManager {
 
   protected async initializeWallet (walletConfig: WalletConfigItem): Promise<Wallet | ElectrumXWallet> {
     if (walletConfig.backend === 'electrumx') {
-      // The initial ticker pass hydrates ElectrumX wallets one at a time.
+      // The initial ticker pass hydrates ElectrumX wallets sequentially per network.
       return new ElectrumXWallet(walletConfig, ElectrumXWallet.resolveServerConfig(walletConfig), this.torEnabled)
     }
 
@@ -239,6 +292,7 @@ export default class WalletManager {
 
   protected startTicker () {
     const fetch = async (includeTransactions = true) => {
+      this.syncTestnetWallets().catch(error => Log.error(String(error)))
       if (this.syncPromise) {
         return this.syncPromise
       }
@@ -260,6 +314,35 @@ export default class WalletManager {
     }, 30000)
   }
 
+  protected syncTestnetWallets (): Promise<void> {
+    if (!this.testnetSyncPromise) {
+      this.testnetSyncPromise = this.fetchTestnetWallets().finally(() => {
+        this.testnetSyncPromise = null
+      })
+    }
+    return this.testnetSyncPromise
+  }
+
+  protected async fetchTestnetWallets (): Promise<void> {
+    // Keep wallets on the same network sequential without blocking testnet on mainnet requests.
+    for (const wallet of this.wallets) {
+      if (!(wallet instanceof ElectrumXWallet) || !wallet.isTestnet) continue
+      try {
+        await this.syncElectrumWallet(wallet)
+      } catch (error) {
+        Log.warn(`Unable to sync ${wallet.name} via ${wallet.info?.wallet.electrumServer}: ${String(error)}`)
+      }
+    }
+  }
+
+  protected async syncElectrumWallet (wallet: ElectrumXWallet): Promise<void> {
+    await wallet.syncPeriodically()
+    if (wallet.hasPendingConfigChanges()) {
+      await this.persistWalletConfig(wallet.identifier, wallet.getWalletConfig())
+      wallet.acknowledgeConfigPersisted()
+    }
+  }
+
   protected async fetchWallets (includeTransactions = true): Promise<void> {
     if (this.wallets.length === 0) {
       this.reportWalletStatus('ready')
@@ -271,11 +354,7 @@ export default class WalletManager {
     for (const wallet of this.wallets) {
       try {
         if (wallet instanceof ElectrumXWallet) {
-          await wallet.syncPeriodically()
-          if (wallet.hasPendingConfigChanges()) {
-            await this.persistWalletConfig(wallet.identifier, wallet.getWalletConfig())
-            wallet.acknowledgeConfigPersisted()
-          }
+          if (!wallet.isTestnet) await this.syncElectrumWallet(wallet)
           continue
         }
 

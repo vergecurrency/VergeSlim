@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events'
 import ElectrumXClient from '@/walletManager/electrumx/ElectrumXClient'
 import { normalizeElectrumServer } from '@/utils/electrumServers'
+import { TESTNET_GENESIS } from '@/walletManager/electrumx/testnet'
 
 jest.mock('electron-log', () => ({ info: jest.fn(), warn: jest.fn() }))
 
@@ -8,6 +9,7 @@ class MockSocket extends EventEmitter {
   public methods: string[] = []
   public destroyed = false
   public rejectHandshake = false
+  public genesis: string | undefined
 
   public setTimeout (): void {}
 
@@ -20,7 +22,7 @@ class MockSocket extends EventEmitter {
     this.methods.push(method)
     const reply = method === 'server.version' && this.rejectHandshake
       ? { id, error: { message: 'excessive resource usage' } }
-      : { id, result: null }
+      : { id, result: method === 'server.features' ? { genesis_hash: this.genesis } : null }
 
     setImmediate(() => this.emit('data', Buffer.from(JSON.stringify(reply) + '\n')))
   }
@@ -29,10 +31,12 @@ class MockSocket extends EventEmitter {
 class TestClient extends ElectrumXClient {
   public sockets: MockSocket[] = []
   public rejectHandshake = false
+  public genesis: string | undefined
 
   protected async createSocket (): ReturnType<ElectrumXClient['createSocket']> {
     const socket = new MockSocket()
     socket.rejectHandshake = this.rejectHandshake
+    socket.genesis = this.genesis
     this.sockets.push(socket)
     return socket as any
   }
@@ -41,6 +45,23 @@ class TestClient extends ElectrumXClient {
     return address
   }
 }
+
+test.each([TESTNET_GENESIS, 'wrong-chain'])('checks the testnet genesis before sending wallet queries: %s', async (genesis) => {
+  const client = new TestClient(normalizeElectrumServer({ host: `${genesis}.test`, port: 51001 }), true, TESTNET_GENESIS)
+  client.genesis = genesis
+  try {
+    if (genesis === TESTNET_GENESIS) {
+      await client.subscribeAddress('test-address', jest.fn())
+      expect(client.sockets[0].methods).toEqual(['server.version', 'server.features', 'blockchain.scripthash.subscribe'])
+    } else {
+      await expect(client.subscribeAddress('test-address', jest.fn())).rejects.toThrow('not on Verge testnet')
+      expect(client.sockets[0].methods).toEqual(['server.version', 'server.features'])
+      expect(client.sockets[0].destroyed).toBe(true)
+    }
+  } finally {
+    client.close()
+  }
+})
 
 test('shares one handshake and restores subscriptions when all request slots are occupied', async () => {
   const server = normalizeElectrumServer({ host: 'restore.test', port: 50002 })
