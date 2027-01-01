@@ -1,4 +1,9 @@
 export const eventConstants = {
+  openSwap: 'OPEN_SWAP',
+  setSwapDetached: 'SET_SWAP_DETACHED',
+  swapDetached: 'SWAP_DETACHED',
+  positionSwap: 'POSITION_SWAP',
+  closeSwap: 'CLOSE_SWAP',
   restartNetwork: 'RESTART_NETWORK',
   toggleTor: 'TOGGLE_TOR',
   toggledTor: 'TOR_TOGGLED',

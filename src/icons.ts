@@ -40,6 +40,8 @@ import {
   faEye,
   faEyeSlash,
   faCopy,
+  faExternalLinkAlt,
+  faCompressAlt,
   faListUl,
   faExclamationCircle,
   faExclamationTriangle,
@@ -89,6 +91,7 @@ library.add(faIdCard)
 library.add(faEye)
 library.add(faEyeSlash)
 library.add(faCopy)
+library.add(faExternalLinkAlt, faCompressAlt)
 library.add(faListUl)
 library.add(faExclamationCircle)
 library.add(faExclamationTriangle)

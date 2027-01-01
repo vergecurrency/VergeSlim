@@ -12,6 +12,7 @@ import ExportImportManager from '@/walletManager/ExportImportManager'
 import '@/utils/keytar/main'
 import '@/utils/ipcMainEvents'
 import { registerSettingsStorage } from '@/utils/settingsMain'
+import { openSwapView, closeSwapView, positionSwapView, leaveSwapTab, setSwapDetached } from '@/utils/swapView'
 import { networkRoute, savedTorEnabled } from '@/utils/networkRoute'
 import * as Utils from '@/utils'
 import { eventConstants } from '@/utils/constants'
@@ -574,6 +575,29 @@ const registerIpcHandlers = () => {
     app.relaunch(portable ? { execPath: portable, args: process.argv.slice(1) } : {})
     app.quit()
   })
+  const fromWallet = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
+    !!win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame
+  ipcMain.on(eventConstants.positionSwap, (event, bounds) => {
+    if (fromWallet(event)) positionSwapView(bounds)
+  })
+  ipcMain.on(eventConstants.closeSwap, event => {
+    if (fromWallet(event)) leaveSwapTab()
+  })
+  ipcMain.handle(eventConstants.setSwapDetached, (event, detached) => {
+    return fromWallet(event) && typeof detached === 'boolean' && setSwapDetached(detached)
+  })
+  ipcMain.handle(eventConstants.openSwap, async (event, bounds) => {
+    const parent = getMainWindowOrThrow()
+    if (event.sender !== parent.webContents || event.senderFrame !== parent.webContents.mainFrame) return false
+    try {
+      await openSwapView(parent, useTor, TOR_SOCKS_PORT, ensureTorStarted, bounds)
+      return true
+    } catch (error) {
+      logger.warn(`Could not open StealthEX (${useTor ? 'Tor' : 'direct'}):`, error)
+      return false
+    }
+  })
+
   ipcMain.handle(eventConstants.toggleTor, async (_event, arg: any) => {
     logger.info(`Tor toggle requested: activate=${arg.activate}`)
 
@@ -738,6 +762,11 @@ function createWindow () {
   })
 
   win.setMenuBarVisibility(false)
+  win.on('closed', closeSwapView)
+  win.webContents.on('render-process-gone', closeSwapView)
+  win.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) closeSwapView()
+  })
   win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
   win.removeMenu()
 
