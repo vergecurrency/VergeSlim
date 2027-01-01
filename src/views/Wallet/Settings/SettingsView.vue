@@ -89,22 +89,10 @@
       >
         <form-box
           :title="$i18n.t('walletSettings.seedphrase')"
-          :description="seedphraseDescription"
+          description="Keep your recovery information private. Anyone with a complete backup can spend your funds."
           :is-narrow="false"
         >
-          <credential-box :credential="displayMnemonic"/>
-        </form-box>
-
-        <form-box
-          :title="$i18n.t('walletSettings.passphrase')"
-          :description="passphraseDescription"
-        >
-          <b-button
-            v-if="!isElectrumxWallet"
-            v-html="$i18n.t('walletSettings.showPassphrase')"
-            type="is-primary"
-            @click="showPassphrase"
-          />
+          <recovery-phrase :key="wallet.identifier" :identifier="wallet.identifier"/>
         </form-box>
 
         <form-box
@@ -150,7 +138,7 @@
 import NavigationHeader from '@/components/layout/NavigationHeader'
 import FormSection from '@/components/layout/FormSection'
 import { mapActions, mapGetters } from 'vuex'
-import CredentialBox from '@/components/CredentialBox'
+import RecoveryPhrase from './RecoveryPhrase'
 import FormBox from '@/components/layout/FormBox'
 import WalletCard from '@/components/WalletCard'
 import ExportModal from '@/views/Wallet/Settings/ExportModal'
@@ -158,7 +146,7 @@ import { isValidVwsApiUrl, resolveVwsApiUrl } from '@/utils/vwsApi'
 
 export default {
   name: 'wallet-settings-view',
-  components: { WalletCard, FormBox, CredentialBox, FormSection, NavigationHeader },
+  components: { WalletCard, FormBox, RecoveryPhrase, FormSection, NavigationHeader },
 
   data () {
     return {
@@ -208,27 +196,6 @@ export default {
 
       return this.wallet && this.wallet.info && this.wallet.info.wallet && this.wallet.info.wallet.backend === 'electrumx'
     },
-    displayMnemonic () {
-      if (this.isElectrumxWallet && this.wallet.getWalletConfig) {
-        return this.wallet.getWalletConfig().paperkey
-      }
-
-      return this.wallet.vwc.credentials.mnemonic
-    },
-    seedphraseDescription () {
-      if (this.isElectrumxWallet) {
-        return 'This wallet uses a BIP39 seedphrase on the ElectrumX path. Keep the words in order and offline.'
-      }
-
-      return 'This legacy wallet uses a seedphrase together with its legacy passphrase. Keep both secure if you still need to restore it.'
-    },
-    passphraseDescription () {
-      if (this.isElectrumxWallet) {
-        return 'Legacy 12-word MyVergies/iOS wallets used an extra wallet passphrase. This ElectrumX wallet does not use that legacy passphrase anymore.'
-      }
-
-      return 'Legacy 12-word MyVergies/iOS wallets use this passphrase alongside the seedphrase. You still need both pieces to restore that older wallet type.'
-    },
     nameType () {
       return this.namePreferencesAreValid ? '' : 'is-danger'
     }
@@ -269,16 +236,6 @@ export default {
 
       this.$walletManager.updateWallet(this.wallet.identifier, this.wallet).then(wallet => {
         this.previousWalletName = this.wallet.name
-      }).catch(e => {
-        this.$buefy.dialog.alert(e.message)
-      })
-    },
-
-    showPassphrase () {
-      this.$walletManager.getWalletPassphrase(this.wallet).then(passphrase => {
-        this.$buefy.dialog.alert({
-          message: `<div class="box has-background-warning"><h4 class="has-text-weight-semibold">${this.$i18n.t('walletSettings.yourWalletsPassphrase')}:</h4><p>${passphrase}</p></div>`
-        })
       }).catch(e => {
         this.$buefy.dialog.alert(e.message)
       })

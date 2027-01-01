@@ -1,6 +1,7 @@
 import WalletManager from '@/walletManager/WalletManager'
 import ManagerConfig, { WalletConfigItem } from '@/walletManager/ManagerConfig'
 import ElectrumXWallet from '@/walletManager/ElectrumXWallet'
+import Keytar from '@/utils/keytar'
 // @ts-ignore
 import Client from 'bitcore-wallet-client-xvg'
 
@@ -35,6 +36,33 @@ test('Wallet should be loaded after initialization', () => {
 
   const { color } = walletManager.getWallet('12344') || {}
   expect(color).toBe('0x0fafa2')
+})
+
+test('recovery verifies the PIN before reading a wallet and uses backend-specific secrets', async () => {
+  const config = { ...STATIC_TEST_WALLETS[0] }
+  const read = jest.spyOn(Keytar, 'getCredentials').mockImplementation(async (service, id) => {
+    if (service === Keytar.appService && id === 'application') return '1234'
+    if (id !== config.identifier) throw new Error('Wrong wallet')
+    return btoa(JSON.stringify(config))
+  })
+  try {
+    expect(await walletManager.getWalletRecovery(config.identifier, 'wrong')).toBeNull()
+    expect(read).not.toHaveBeenCalledWith(Keytar.walletService, config.identifier)
+    const words = Array.from({ length: 24 }, (_, i) => 'word' + i)
+    config.paperkey = words.slice(0, 12).join(' ')
+    expect(await walletManager.getWalletRecovery(config.identifier, '1234')).toEqual({
+      backend: 'vws', words: words.slice(0, 12), passphrase: config.passphrase
+    })
+    config.backend = 'electrumx'
+    for (const size of [12, 18, 24]) {
+      config.paperkey = words.slice(0, size).join(' ')
+      expect(await walletManager.getWalletRecovery(config.identifier, '1234')).toEqual({
+        backend: 'electrumx', words: words.slice(0, size), passphrase: ''
+      })
+    }
+    config.mnemonicPassphrase = ' optional import phrase '
+    expect((await walletManager.getWalletRecovery(config.identifier, '1234'))?.passphrase).toBe(config.mnemonicPassphrase)
+  } finally { read.mockRestore() }
 })
 
 test('VWS wallet is still loaded when opening fails during startup', async () => {

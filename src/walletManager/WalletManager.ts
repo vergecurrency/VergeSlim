@@ -163,6 +163,17 @@ export default class WalletManager {
     return succeeded
   }
 
+  public async getWalletRecovery (identifier: string, pin: string) {
+    if (!pin || await Keytar.getCredentials(Keytar.appService, 'application') !== pin) return null
+    const config = await this.getWalletConfig(identifier)
+    const backend = config.backend === undefined ? 'vws' : config.backend
+    const words = (config.paperkey || '').trim().split(/\s+/)
+    if (!(backend === 'vws' ? words.length === 12 : backend === 'electrumx' && [12, 18, 24].includes(words.length))) {
+      throw new Error('Recovery information unavailable')
+    }
+    return { backend, words, passphrase: (backend === 'vws' ? config.passphrase : config.mnemonicPassphrase) || '' }
+  }
+
   // TODO: function will only return passphrase when application unlocked.
   public async getWalletPassphrase (wallet: Wallet | ElectrumXWallet): Promise<string> {
     const walletConfig = await this.getWalletConfig(wallet.identifier)
