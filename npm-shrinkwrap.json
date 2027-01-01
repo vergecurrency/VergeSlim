@@ -24,9 +24,10 @@
         "@fortawesome/fontawesome-svg-core": "^1.2.36",
         "@fortawesome/free-solid-svg-icons": "^5.15.4",
         "@fortawesome/vue-fontawesome": "^0.1.10",
+        "@noble/post-quantum": "0.4.1",
         "axios": "1.20.0",
         "bech32": "2.0.0",
-        "bitcore-lib": "npm:bitcore-lib-xvg@8.1.1",
+        "bitcore-lib": "file:vendor/bitcore-lib-xvg-8.1.1.tgz",
         "bitcore-mnemonic": "8.1.1",
         "bitcore-wallet-client-xvg": "^8.1.1",
         "buefy": "0.9.4",
@@ -3598,6 +3599,30 @@
       "license": "MIT",
       "engines": {
         "node": ">= 20.19.0"
+      },
+      "funding": {
+        "url": "https://paulmillr.com/funding/"
+      }
+    },
+    "node_modules/@noble/post-quantum": {
+      "version": "0.4.1",
+      "resolved": "https://registry.npmjs.org/@noble/post-quantum/-/post-quantum-0.4.1.tgz",
+      "integrity": "sha512-TRXjvnY9jAFNWbxOx+pKt21BNsCEWKFjMbIKwdx9CQXBudDanpY20EfOcooV7DIsRS/+Mf8D8utpUPjfGrQ8fA==",
+      "license": "MIT",
+      "dependencies": {
+        "@noble/hashes": "1.8.0"
+      },
+      "funding": {
+        "url": "https://paulmillr.com/funding/"
+      }
+    },
+    "node_modules/@noble/post-quantum/node_modules/@noble/hashes": {
+      "version": "1.8.0",
+      "resolved": "https://registry.npmjs.org/@noble/hashes/-/hashes-1.8.0.tgz",
+      "integrity": "sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==",
+      "license": "MIT",
+      "engines": {
+        "node": "^14.21.3 || >=16"
       },
       "funding": {
         "url": "https://paulmillr.com/funding/"
@@ -11052,7 +11077,7 @@
     "node_modules/bitcore-lib": {
       "name": "bitcore-lib-xvg",
       "version": "8.1.1",
-      "resolved": "https://registry.npmjs.org/bitcore-lib-xvg/-/bitcore-lib-xvg-8.1.1.tgz",
+      "resolved": "file:vendor/bitcore-lib-xvg-8.1.1.tgz",
       "integrity": "sha512-6LqZN86dqFe3nXFd1JWylF011RpzJwk2hj86CppkExZRVLpjpFnM0WSOanjtZftCnaS84Jspb9KMSBIFm08eRQ==",
       "license": "MIT",
       "dependencies": {
@@ -34698,6 +34723,21 @@
       "integrity": "sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==",
       "dev": true
     },
+    "@noble/post-quantum": {
+      "version": "0.4.1",
+      "resolved": "https://registry.npmjs.org/@noble/post-quantum/-/post-quantum-0.4.1.tgz",
+      "integrity": "sha512-TRXjvnY9jAFNWbxOx+pKt21BNsCEWKFjMbIKwdx9CQXBudDanpY20EfOcooV7DIsRS/+Mf8D8utpUPjfGrQ8fA==",
+      "requires": {
+        "@noble/hashes": "1.8.0"
+      },
+      "dependencies": {
+        "@noble/hashes": {
+          "version": "1.8.0",
+          "resolved": "https://registry.npmjs.org/@noble/hashes/-/hashes-1.8.0.tgz",
+          "integrity": "sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A=="
+        }
+      }
+    },
     "@node-ipc/js-queue": {
       "version": "2.0.3",
       "resolved": "https://registry.npmjs.org/@node-ipc/js-queue/-/js-queue-2.0.3.tgz",
@@ -39989,8 +40029,7 @@
       }
     },
     "bitcore-lib": {
-      "version": "npm:bitcore-lib-xvg@8.1.1",
-      "resolved": "https://registry.npmjs.org/bitcore-lib-xvg/-/bitcore-lib-xvg-8.1.1.tgz",
+      "version": "file:vendor/bitcore-lib-xvg-8.1.1.tgz",
       "integrity": "sha512-6LqZN86dqFe3nXFd1JWylF011RpzJwk2hj86CppkExZRVLpjpFnM0WSOanjtZftCnaS84Jspb9KMSBIFm08eRQ==",
       "requires": {
         "bn.js": "=4.11.8",

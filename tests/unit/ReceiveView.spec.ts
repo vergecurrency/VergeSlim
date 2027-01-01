@@ -62,4 +62,27 @@ test('should render correct contents', async () => {
   await wrapper.vm.$nextTick()
   expect(wrapper.vm.$data.address).toBe(address)
   expect(wrapper.text()).toContain(address)
+  expect(wrapper.findAllComponents({ name: 'BRadioButton' }).length).toBe(0)
+})
+
+test('selecting PQ on Receive ignores a late legacy address response', async () => {
+  let finishLegacy!: (info: { address: string }) => void
+  const wallet = {
+    isTestnet: true,
+    addresses: [],
+    getAddress: jest.fn((pq: boolean) => pq ? Promise.resolve({ address: 'pq-address' }) : new Promise(resolve => { finishLegacy = resolve })),
+    createAddress: jest.fn().mockResolvedValue({ address: 'next-pq-address' })
+  }
+  const wrapper = shallowMount(ReceiveView, {
+    localVue, propsData: { wallet }, mocks: { $i18n: { t: (key: string) => key } }
+  })
+  wrapper.findAllComponents({ name: 'BRadioButton' }).at(1).vm.$emit('input', 'pq')
+  await wrapper.vm.$nextTick()
+  expect(wallet.getAddress).toHaveBeenLastCalledWith(true)
+  finishLegacy({ address: 'stale-legacy-address' })
+  await wrapper.vm.$nextTick()
+  expect(wrapper.vm.$data.address).toBe('pq-address')
+  await (wrapper.vm as any).getNewAddress()
+  expect(wallet.createAddress).toHaveBeenCalledWith(true)
+  expect(wrapper.vm.$data.address).toBe('next-pq-address')
 })

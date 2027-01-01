@@ -13,9 +13,13 @@
                 :is-narrow="false"
                 grouped
               >
+                <b-field v-if="wallet.isTestnet" label="Address format">
+                  <b-radio-button v-model="format" name="testnet-receive-format" native-value="legacy" @input="getAddress">Legacy</b-radio-button>
+                  <b-radio-button v-model="format" name="testnet-receive-format" native-value="pq" @input="getAddress">Post-quantum (PQ)</b-radio-button>
+                </b-field>
                 <b-field v-if="address">
                   <b-notification :closable="false">
-                    <span class="has-text-weght-bold">{{ address }}</span>
+                    <span class="receive-address">{{ address }}</span>
                   </b-notification>
                 </b-field>
                 <div v-else style="margin-bottom: 12px">
@@ -23,7 +27,7 @@
                 </div>
                 <div class="buttons" :style="{ justifyContent: 'flex-end' }">
                   <a class="button is-primary" @click="getNewAddress" v-html="$i18n.t('receive.newAddress')"/>
-                  <a class="button is-primary" @click="copy" v-html="$i18n.t('receive.copy')"/>
+                  <button type="button" class="button is-primary" :disabled="!address" @click="copy" v-html="$i18n.t('receive.copy')"/>
                 </div>
               </form-box>
 
@@ -68,7 +72,7 @@
                   </b-table-column>
 
                   <b-table-column field="path" label="Path" sortable v-slot="{ row }">
-                    {{ row.path.replace('m/', 'xpub/') }}
+                    {{ displayPath(row.path) }}
                   </b-table-column>
 
                   <b-table-column field="amount" label="Amount" sortable v-slot="{ row }">
@@ -96,7 +100,7 @@
                   </b-table-column>
 
                   <b-table-column field="path" label="Path" sortable v-slot="{ row }">
-                    {{ row.path.replace('m/', 'xpub/') }}
+                    {{ displayPath(row.path) }}
                   </b-table-column>
 
                   <b-table-column
@@ -148,6 +152,8 @@ export default {
   data () {
     return {
       activeTab: 0,
+      format: 'legacy',
+      addressRequest: 0,
       address: null
     }
   },
@@ -161,11 +167,10 @@ export default {
 
   computed: {
     unusedAddresses () {
-      return this.wallet.addresses.map(address => {
-        address.createdOn = moment(address.createdOn * 1000).locale(this.$electron.remote.app.getLocale()).format('lll')
-
-        return address
-      })
+      return this.wallet.addresses.map(address => ({
+        ...address,
+        createdOn: moment(address.createdOn * 1000).locale(this.$electron.remote.app.getLocale()).format('lll')
+      }))
     },
 
     addressesWithBalance () {
@@ -175,11 +180,20 @@ export default {
     }
   },
 
+  watch: {
+    wallet () {
+      this.format = 'legacy'
+      this.getAddress()
+    }
+  },
+
   created () {
     this.getAddress()
   },
 
   methods: {
+    displayPath (path) { return path.startsWith('pq:') ? path : path.replace('m/', 'xpub/') },
+
     scan () {
       this.wallet.scan().then(scanStarted => {
         this.$buefy.dialog.alert({
@@ -198,35 +212,23 @@ export default {
       })
     },
 
-    getAddress () {
-      this.wallet.getAddress().then(addressInfo => {
-        this.address = addressInfo.address
+    getAddress () { return this.loadReceiveAddress(false) },
+    getNewAddress () { return this.loadReceiveAddress(true) },
 
-        Log.info('got a wallet address')
-      }).catch(e => {
-        this.$buefy.dialog.alert({
-          message: e.message
-        })
-
-        Log.error('error while getting a wallet address', e)
-      })
-    },
-
-    getNewAddress () {
-      this.wallet.createAddress().then(addressInfo => {
-        this.address = addressInfo.address
-
-        Log.info('got a new wallet address')
-      }).catch(e => {
-        this.$buefy.dialog.alert({
-          message: e.message
-        })
-
-        Log.error('error while getting a new wallet address', e)
-      })
+    async loadReceiveAddress (allocate) {
+      const request = ++this.addressRequest
+      this.address = null
+      try {
+        const method = allocate ? 'createAddress' : 'getAddress'
+        const info = this.wallet.isTestnet ? await this.wallet[method](this.format === 'pq') : await this.wallet[method]()
+        if (request === this.addressRequest) this.address = info.address
+      } catch (error) {
+        if (request === this.addressRequest) this.$buefy.dialog.alert({ message: error.message })
+      }
     },
 
     copy () {
+      if (!this.address) return
       this.$electron.clipboard.writeText(this.address)
 
       if (process.platform === 'linux') {
@@ -246,10 +248,17 @@ export default {
         return
       }
 
-      const key = this.wallet.isTestnet
-        ? this.wallet.getAddressPrivateKey(row.path)
-        : (await this.$walletManager.getDerivedXPrivKey(this.wallet)).derive(row.path).privateKey
-      const address = { ...row, publicKey: key.publicKey.toString(), privateKey: key.toWIF() }
+      const address = { ...row }
+      if (this.wallet.isTestnet && row.path.startsWith('pq:')) {
+        const info = this.wallet.addresses.find(entry => entry.address === row.address)
+        address.publicKey = info && info.publicKeys[0]
+      } else {
+        const key = this.wallet.isTestnet
+          ? this.wallet.getAddressPrivateKey(row.path)
+          : (await this.$walletManager.getDerivedXPrivKey(this.wallet)).derive(row.path).privateKey
+        address.publicKey = key.publicKey.toString()
+        address.privateKey = key.toWIF()
+      }
 
       this.$buefy.modal.open({
         component: AddressCopyModal,
@@ -266,6 +275,7 @@ export default {
 </script>
 
 <style scoped>
+  .receive-address { overflow-wrap: anywhere; }
   .qr-box {
     width: 150px;
     height: 150px;

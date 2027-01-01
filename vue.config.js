@@ -1,6 +1,8 @@
 const disableBuildWorkers = process.env.MYVERGIES_DISABLE_BUILD_WORKERS === 'true'
 
 const rendererExternals = {
+  // Electron 12 exposes the Node crypto builtin without the node: prefix.
+  'node:crypto': 'commonjs2 crypto',
   electron: 'commonjs2 electron',
   'bitcore-wallet-client-xvg': 'commonjs2 bitcore-wallet-client-xvg',
   'bitcore-lib': 'commonjs2 bitcore-lib',

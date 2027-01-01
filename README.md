@@ -26,6 +26,10 @@ Verge Slim is an easy-to-use, secure, light-weight wallet for your Windows/Linux
 * Possibility to choose your own wallet service
 * Uses No-KYC Stealth Ex over Tor
 
+## Testnet wallets
+
+Create a testnet wallet in Settings, then open its Receive page to choose Legacy or Post-quantum (ML-DSA-44). Both use the existing 18-word ElectrumX seed and passphrase. The wallet tracks and spends both formats together; switching the receive format does not change existing addresses.
+
 ## Local Development
 
 If you want to help with development, use this setup:

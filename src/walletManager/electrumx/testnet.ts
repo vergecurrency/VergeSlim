@@ -1,10 +1,11 @@
 import { TxProposalResponse } from '@/walletManager/models/TxProposal'
 import { VERGE_TESTNET } from '@/walletManager/electrumx/derive'
 import { bech32m } from 'bech32'
+import { PQ_CONTEXT } from './pq'
 // @ts-ignore
 import Bitcore from 'bitcore-lib'
+export { TESTNET_GENESIS } from './pq'
 
-export const TESTNET_GENESIS = '000005e0bb94e3a30a565d1a14ad95a189d47ca45c5bbbe48ee7a32eab8cb980'
 const POS_VERSION = 0x05475658
 const POS_REPLAY_MARKER = 0x47565800
 const SIGHASH_ALL_POS = 0x41
@@ -34,7 +35,8 @@ export const getTestnetOutputScript = (address: string): Buffer => {
 export const signTestnetTransaction = (
   proposal: TxProposalResponse & { timestamp?: number },
   getPrivateKey: (path: string) => any,
-  getChangeAddress: (path: string) => string
+  getChangeAddress: (path: string) => string,
+  signPq: (path: string, digest: Buffer) => Buffer
 ) => {
   const amount = proposal.amount
   const timestamp = proposal.timestamp ?? proposal.createdOn
@@ -66,8 +68,10 @@ export const signTestnetTransaction = (
       throw new Error('Invalid Verge testnet transaction input')
     }
     outpoints.add(outpoint)
-    const key = getPrivateKey(input.path)
-    const script: Buffer = Bitcore.Script.buildPublicKeyHashOut(key.publicKey).toBuffer()
+    const ownedAddress = getChangeAddress(input.path)
+    if (ownedAddress !== input.address) throw new Error('Verge testnet input does not match the wallet key')
+    const key = input.path.startsWith('pq:') ? null : getPrivateKey(input.path)
+    const script = getTestnetOutputScript(ownedAddress)
     if (script.toString('hex') !== input.scriptPubKey.toLowerCase()) {
       throw new Error('Verge testnet input does not match the wallet key')
     }
@@ -101,6 +105,12 @@ export const signTestnetTransaction = (
     const tagged = new Bitcore.encoding.BufferWriter()
       .write(SIGNATURE_DOMAIN).writeUInt32LE(TESTNET_NETWORK_ID)
       .writeInt32LE(TESTNET_POS_ACTIVATION_HEIGHT).write(inner).toBuffer()
+    if (!input.key) {
+      const preimage = new Bitcore.encoding.BufferWriter().writeVarintNum(PQ_CONTEXT.length).write(PQ_CONTEXT)
+        .writeUInt32LE(TESTNET_NETWORK_ID).writeInt32LE(TESTNET_POS_ACTIVATION_HEIGHT)
+        .writeUInt64LEBN(Bitcore.crypto.BN.fromNumber(proposal.inputs[index].satoshis)).write(hash(tagged)).toBuffer()
+      return signPq(proposal.inputs[index].path, hash(preimage))
+    }
     const signature = Bitcore.crypto.ECDSA.sign(hash(tagged), input.key)
     return Bitcore.Script.buildPublicKeyHashIn(input.key.publicKey, signature, SIGHASH_ALL_POS).toBuffer()
   })

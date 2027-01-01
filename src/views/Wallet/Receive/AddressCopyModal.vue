@@ -5,8 +5,8 @@
       <div class="box is-paddingless is-clipped">
         <a class="list-option" @click="copyAddress">Address</a>
         <a v-if="address.amount" class="list-option" @click="copyAmount">Amount</a>
-        <a class="list-option" @click="copyPublicKey">Public key</a>
-        <a class="list-option has-text-danger" @click="copyPrivateKey">Private Key</a>
+        <a v-if="address.publicKey" class="list-option" @click="copyPublicKey">Public key</a>
+        <a v-if="address.privateKey" class="list-option has-text-danger" @click="copyPrivateKey">Private Key</a>
       </div>
       <b-button label="Cancel" expanded @click="$parent.close()"/>
     </div>

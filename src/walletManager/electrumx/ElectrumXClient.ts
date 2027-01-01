@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import { getTestnetOutputScript, TESTNET_GENESIS } from './testnet'
 import net from 'net'
 import tls from 'tls'
 import Log from 'electron-log'
@@ -92,7 +93,7 @@ export default class ElectrumXClient {
   protected subscriptionRequests: Map<string, Promise<void>>
   protected closed = false
 
-  constructor (server: ElectrumServerConfig, useTor: boolean = true, private readonly expectedGenesis?: string) {
+  constructor (server: ElectrumServerConfig, useTor: boolean = true, private readonly expectedGenesis?: string, private readonly requirePq = false) {
     this.server = server
     this.requestCounter = 0
     this.useTor = useTor
@@ -305,7 +306,7 @@ export default class ElectrumXClient {
   }
 
   protected toScriptHash (address: string): string {
-    const script = Bitcore.Script.buildPublicKeyHashOut(address).toBuffer()
+    const script = this.expectedGenesis === TESTNET_GENESIS ? getTestnetOutputScript(address) : Bitcore.Script.buildPublicKeyHashOut(address).toBuffer()
     const digest = crypto.createHash('sha256').update(script).digest()
     return Buffer.from(digest).reverse().toString('hex')
   }
@@ -427,6 +428,13 @@ export default class ElectrumXClient {
       const genesisHash = features?.['genesis_hash']
       if (typeof genesisHash !== 'string' || genesisHash.toLowerCase() !== this.expectedGenesis) {
         throw new Error('ElectrumX server is not on Verge testnet')
+      }
+      if (this.requirePq) {
+        const pq = features.verge as any
+        if (this.expectedGenesis !== TESTNET_GENESIS || pq?.available !== true || pq.schema_version !== 1 ||
+          pq.genesis_hash !== TESTNET_GENESIS || pq.network_id !== 2 || pq.activation?.['pos_height'] !== 5000 ||
+          pq.signing?.algorithm !== 'ML-DSA-44' || pq.signing?.['backend_available'] !== true ||
+          pq.addresses?.hrp !== 'vergeqxtest') throw new Error('Server does not advertise compatible Verge testnet PQ support')
       }
     }
     Log.info(`ElectrumX identified client with ${this.server.host}:${this.server.port}`)

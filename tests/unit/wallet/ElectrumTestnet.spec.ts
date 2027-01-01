@@ -1,6 +1,9 @@
 import { createHash } from 'crypto'
 import { execFileSync } from 'child_process'
 import { bech32m } from 'bech32'
+import { ml_dsa44 as mlDsa44 } from '@noble/post-quantum/ml-dsa'
+import { PQ_CONTEXT, TESTNET_GENESIS } from '@/walletManager/electrumx/pq'
+import { mergeTestnetWallets } from '@/walletManager/electrumx/mergeTestnet'
 import WalletManager from '@/walletManager/WalletManager'
 import ManagerConfig, { WalletConfigItem } from '@/walletManager/ManagerConfig'
 import ElectrumXClient from '@/walletManager/electrumx/ElectrumXClient'
@@ -45,6 +48,123 @@ class TestManager extends WalletManager {
 }
 
 afterEach(() => jest.restoreAllMocks())
+
+const coreReceive = 'vergeqxtest19paj35pjs9xyzfx9h2r9e654vvhzxku4a36c3q5pleky53ralkgqdlah0g'
+const coreChange = 'vergeqxtest10rmdlek5e64esd8n492xmcm5nkd092dnm5lsn8sx5wwrcukfffvsf3y9wr'
+const coreLegacy = 'oczsQPm3QyJbuCMPx2nJXb4SQQEdR5gM6N'
+
+test('one testnet wallet recovers both Core addresses and rotates PQ independently', async () => {
+  jest.spyOn(ElectrumXWallet.prototype, 'syncPeriodically').mockResolvedValue(undefined)
+  jest.spyOn(ElectrumXClient.prototype, 'subscribeAddress').mockResolvedValue(() => {})
+  const manager = new TestManager()
+  await manager.boot(new ManagerConfig([{ ...source, mnemonicPassphrase: '' }]))
+  const wallet = await manager.createTestnetWallet(source.identifier)
+  expect((await wallet.getAddress()).address).toBe(coreLegacy)
+  expect((await wallet.getAddress(true)).address).toBe(coreReceive)
+  const next = await wallet.createAddress(true)
+  expect(next.path).toBe('pq:m/0/1')
+  expect(next.address).not.toBe(coreReceive)
+  expect((await wallet.getAddress()).address).toBe(coreLegacy)
+  const reopened = new ElectrumXWallet(wallet.getWalletConfig(), testnetServer)
+  expect((await reopened.getAddress(true)).address).toBe(next.address)
+  expect(() => wallet.getAddressPrivateKey(next.path)).toThrow('WIF')
+  await expect(manager.createTestnetWallet(source.identifier)).rejects.toThrow('already have')
+  const main = new ElectrumXWallet(source, mainnetServer)
+  await expect(main.getAddress(true)).rejects.toThrow('require testnet')
+  const different = new ElectrumXWallet({ ...source, network: 'testnet' }, testnetServer)
+  expect((await different.getAddress(true)).address).not.toBe(coreReceive)
+  for (const w of [wallet, reopened, different, main]) w.close()
+})
+
+test('does not issue a PQ address beyond the seed recovery gap', async () => {
+  const state = { discoveredExternalCount: 19, nextExternalIndex: 19, nextChangeIndex: 0, discoveredChangeCount: 0 }
+  const wallet = new ElectrumXWallet({ ...source, network: 'testnet', pqState: state }, testnetServer)
+  try {
+    await expect(wallet.createAddress(true)).rejects.toThrow('seed can recover')
+  } finally { wallet.close() }
+  const used = new ElectrumXWallet({ ...source, network: 'testnet', pqState: { ...state, lastUsedExternalIndex: 0 } }, testnetServer)
+  try {
+    expect((await used.createAddress(true)).path).toBe('pq:m/0/20')
+  } finally { used.close() }
+})
+
+test('migrates old PQ discovery state only into the same testnet seed and passphrase', async () => {
+  const existing = { ...source, network: 'testnet' }
+  const other = { ...existing, identifier: 'other', mnemonicPassphrase: '' }
+  const state = { discoveredExternalCount: 5, discoveredChangeCount: 2, nextExternalIndex: 5, nextChangeIndex: 2 }
+  const old = { ...existing, identifier: 'pq-only', pqTestnet: true, electrumState: state }
+  const save = jest.fn().mockResolvedValue(undefined)
+  const retire = jest.fn().mockResolvedValue(undefined)
+  expect(await mergeTestnetWallets([other, existing, old], save, retire)).toEqual([other, { ...existing, pqState: state }])
+  expect(retire).toHaveBeenCalledWith('pq-only')
+  retire.mockClear()
+  await expect(mergeTestnetWallets([existing, old], async () => { throw Error('locked') }, retire)).rejects.toThrow('locked')
+  expect(retire).not.toHaveBeenCalled()
+})
+
+test('combines both formats, charges for each input and rejects a substituted signing path', async () => {
+  const wallet = new ElectrumXWallet({ ...source, network: 'testnet', mnemonicPassphrase: '' }, testnetServer)
+  jest.spyOn(ElectrumXClient.prototype, 'getHistory').mockResolvedValue([])
+  jest.spyOn(ElectrumXClient.prototype, 'listUnspent').mockImplementation(async address =>
+    [coreLegacy, coreReceive].includes(address) ? [{ txHash: (address === coreLegacy ? '11' : '22').repeat(32), vout: 0, value: 1000000, height: 42 }] : [])
+  try {
+    const proposal = await wallet.createTxProposal({ outputs: [{ toAddress: coreLegacy, amount: 1500000, message: '' }], feePerKb: 100000 })
+    expect(proposal.inputPaths.sort()).toEqual(['m/0/0', 'pq:m/0/0'])
+    const signed = await wallet.signTxProposal(proposal, '') as any
+    expect(signed.rawTx.length / 2 * 100).toBeLessThanOrEqual(proposal.fee)
+    const wrong = proposal.inputs.map(input => ({ ...input, path: 'm/0/0' }))
+    await expect(wallet.signTxProposal({ ...proposal, inputs: wrong }, '')).rejects.toThrow('does not match')
+  } finally { wallet.close() }
+})
+
+test.each([coreLegacy, coreReceive])('signs a PQ input for testnet recipient %s with PQ change', async recipient => {
+  const wallet = new ElectrumXWallet({ ...source, network: 'testnet', mnemonicPassphrase: '' }, testnetServer)
+  jest.spyOn(ElectrumXClient.prototype, 'getHistory').mockResolvedValue([])
+  jest.spyOn(ElectrumXClient.prototype, 'listUnspent').mockImplementation(async address => address === coreReceive
+    ? [{ txHash: '12'.repeat(32), vout: 0, value: 3000000, height: 80000 }] : [])
+  try {
+    const proposal = await wallet.createTxProposal({ outputs: [{ toAddress: recipient, amount: 1000000, message: '' }], feePerKb: 100000 })
+    expect(proposal.changeAddress.address).toBe(coreChange)
+    const signed = await wallet.signTxProposal(proposal, '') as any
+    const raw = Buffer.from(signed.rawTx, 'hex')
+    expect(proposal.fee).toBeGreaterThanOrEqual(raw.length * 100)
+    const scriptLength = raw.readUInt16LE(50)
+    expect(raw[49]).toBe(0xfd)
+    const chunks: Buffer[] = []
+    for (let pos = 52; pos < 52 + scriptLength;) {
+      expect(raw[pos]).toBe(0x4d)
+      const len = raw.readUInt16LE(pos + 1)
+      chunks.push(raw.subarray(pos + 3, pos + 3 + len))
+      pos += len + 3
+    }
+    expect(chunks.map(c => c.length)).toEqual([520, 520, 520, 520, 341, 520, 520, 272])
+    const proof = Buffer.concat(chunks.slice(0, 5))
+    const pub = Buffer.concat(chunks.slice(5))
+    const script = getTestnetOutputScript(coreReceive)
+    const replay = Buffer.from('0200000088130000', 'hex')
+    const inner = doubleSha256(Buffer.concat([raw.subarray(0, 8), raw.subarray(12, 49), Buffer.from([35]), script,
+      raw.subarray(52 + scriptLength), Buffer.from('41000000', 'hex')]))
+    const digest = doubleSha256(Buffer.concat([Buffer.from([PQ_CONTEXT.length]), PQ_CONTEXT, replay,
+      Buffer.from('c0c62d0000000000', 'hex'), doubleSha256(Buffer.concat([Buffer.from('VergePoS/TxSignature/v1'), replay, inner]))]))
+    expect(proof[2420]).toBe(0x41)
+    const verify = mlDsa44.verify as (...args: Uint8Array[]) => boolean
+    expect(verify(...[pub, digest, proof.subarray(0, 2420), PQ_CONTEXT].map(buf => new Uint8Array(buf)))).toBe(true)
+  } finally { wallet.close() }
+})
+
+// Opt-in, read-only check using Core's public mnemonic fixture, never a user wallet.
+;(process.env.VERGE_LIVE_PQ === '1' ? test : test.skip)('queries both formats through Tor on live Verge testnet', async () => {
+  const client = new ElectrumXClient(testnetServer, true, TESTNET_GENESIS, true)
+  try {
+    for (const address of [coreLegacy, coreReceive]) {
+      expect(await client.getBalance(address)).toHaveProperty('confirmed')
+      expect(await client.getHistory(address)).toBeInstanceOf(Array)
+      expect(await client.listUnspent(address)).toBeInstanceOf(Array)
+      const unsubscribe = await client.subscribeAddress(address, () => {})
+      unsubscribe()
+    }
+  } finally { client.close() }
+}, 90000)
 
 test('creates a separate testnet wallet offline from the existing seed and passphrase', async () => {
   const sync = jest.spyOn(ElectrumXWallet.prototype, 'syncPeriodically').mockResolvedValue(undefined)
@@ -95,10 +215,10 @@ test('fails testnet requests without trying any mainnet server', async () => {
   }
 })
 
-test('creates, signs and broadcasts a replay-protected testnet spend with change', async () => {
+test.each(['legacy', 'pq'])('creates and signs a legacy testnet spend to a %s address with change', async format => {
   const wallet = new ElectrumXWallet({ ...source, network: 'testnet', singleAddress: true }, testnetServer, false)
   const receive = await wallet.getAddress()
-  const recipient = deriveElectrumAddressAt(mnemonic, 'other wallet', 0, 0, 'testnet').address
+  const recipient = format === 'pq' ? coreReceive : deriveElectrumAddressAt(mnemonic, 'other wallet', 0, 0, 'testnet').address
   const previousId = '0123456789abcdef'.repeat(4)
   const history = jest.spyOn(ElectrumXClient.prototype, 'getHistory').mockResolvedValue([])
   const unspent = jest.spyOn(ElectrumXClient.prototype, 'listUnspent').mockImplementation(async (address) =>
@@ -155,8 +275,9 @@ test('creates, signs and broadcasts a replay-protected testnet spend with change
     }
     expect(sequenceAndOutputs[4]).toBe(2)
     expect(sequenceAndOutputs.readUInt32LE(5)).toBe(1000000)
-    expect(sequenceAndOutputs.subarray(14, 39)).toEqual(getTestnetOutputScript(recipient))
-    expect(sequenceAndOutputs.readUInt32LE(39)).toBe(3000000 - 1000000 - proposal.fee)
+    const script = getTestnetOutputScript(recipient)
+    expect(sequenceAndOutputs.subarray(14, 14 + script.length)).toEqual(script)
+    expect(sequenceAndOutputs.readUInt32LE(14 + script.length)).toBe(3000000 - 1000000 - proposal.fee)
 
     await expect(wallet.broadcastTxProposal({ ...signed, network: 'livenet' })).rejects.toThrow('another wallet or network')
     expect(broadcast).not.toHaveBeenCalled()

@@ -2,6 +2,7 @@ import Vue, { PluginFunction } from 'vue'
 import WalletManager from '@/walletManager/WalletManager'
 import ManagerConfig, { WalletConfigItem } from '@/walletManager/ManagerConfig'
 import Keytar from '@/utils/keytar'
+import { mergeTestnetWallets } from './electrumx/mergeTestnet'
 import { resolveVwsApiUrl } from '@/utils/vwsApi'
 import { Store } from 'vuex'
 import { ensureTorProxyState } from '@/utils/torStartup'
@@ -54,7 +55,7 @@ const loadWallets = async (store: Store<any>): Promise<WalletConfigItem[]> => {
     return []
   }
 
-  return Promise.all(identifiers.map(async (identifier: string): Promise<WalletConfigItem> => {
+  const wallets = await Promise.all(identifiers.map(async (identifier: string): Promise<WalletConfigItem> => {
     const encryptedWallet = await Keytar.getCredentials(Keytar.walletService, identifier)
 
     if (encryptedWallet === undefined) {
@@ -69,6 +70,12 @@ const loadWallets = async (store: Store<any>): Promise<WalletConfigItem[]> => {
 
     return wallet
   }))
+  return mergeTestnetWallets(wallets, async wallet => {
+    await Keytar.setCredentials(Keytar.walletService, wallet.identifier, btoa(JSON.stringify(wallet)))
+  }, async identifier => {
+    await store.dispatch('removeWalletIdentifier', identifier)
+    await Keytar.deleteCredentials(Keytar.walletService, identifier)
+  })
 }
 
 /**

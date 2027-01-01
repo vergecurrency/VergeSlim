@@ -9,6 +9,7 @@ export default class ManagerConfig {
 export type WalletBackend = 'vws' | 'electrumx'
 
 export interface ElectrumDiscoveryState {
+  lastUsedExternalIndex?: number
   discoveredExternalCount: number
   discoveredChangeCount: number
   nextExternalIndex: number
@@ -30,4 +31,6 @@ export interface WalletConfigItem {
   vwsApi?: string
   electrumServer?: string
   electrumState?: ElectrumDiscoveryState
+  pqState?: ElectrumDiscoveryState
+  pqTestnet?: boolean // Earlier test builds stored PQ as a separate wallet.
 }
