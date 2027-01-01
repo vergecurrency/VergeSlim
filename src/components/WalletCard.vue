@@ -19,6 +19,7 @@
       <p v-if="isElectrumxWallet" :class="['wallet-menu-card-status', electrumStatusClass]">
         {{ electrumStatusLabel }}
       </p>
+      <slot/>
     </div>
   </div>
 </template>
@@ -147,8 +148,9 @@ export default {
   }
 
   .wallet-menu-card-background {
+    position: absolute;
+    inset: 0;
     mix-blend-mode: overlay;
-    height: 100%;
     opacity: 0.75;
   }
 
@@ -217,11 +219,8 @@ export default {
   }
 
   .wallet-menu-card-content {
-    height: 100%;
-    position: absolute;
+    position: relative;
     width: 100%;
-    top: 0;
-    left: 0;
     padding: 12px 13px;
     z-index: 1;
   }

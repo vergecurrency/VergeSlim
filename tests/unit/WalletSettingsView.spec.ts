@@ -1,5 +1,33 @@
 import { shallowMount } from '@vue/test-utils'
 import RecoveryPhrase from '@/views/Wallet/Settings/RecoveryPhrase.vue'
+import WalletSettings from '@/views/Wallet/Settings/SettingsView.vue'
+import WalletCard from '@/components/WalletCard.vue'
+import VwsStatus from '@/components/labels/VwsStatus.vue'
+
+test.each(['vws', 'electrumx'])('settings header shows the live %s status', async backend => {
+  const wallet = {
+    name: 'Test wallet', color: 'blue', connectionStatus: 'connecting',
+    getWalletConfig: () => ({ backend, electrumServer: 'ssl://example.test:50002' }),
+    vwc: { request: { baseUrl: 'https://example.test' } },
+    info: { wallet: { backend, electrumConnected: true } }
+  }
+  const wrapper = shallowMount(WalletSettings, {
+    propsData: { wallet },
+    stubs: { WalletCard, VwsStatus, Money: true, 'b-button': true, 'b-field': true, 'b-input': true, 'b-select': true, 'b-switch': true },
+    mocks: { $i18n: { t: (key: string) => key } }
+  })
+  const card = wrapper.find('.wallet-settings-card')
+  if (backend === 'electrumx') {
+    expect(card.text()).toContain('ElectrumX connected')
+    expect(card.text()).not.toContain('VWS API')
+  } else {
+    expect(card.text()).toContain('VWS API')
+    expect(card.find('.is-connecting').text()).toBe('Connecting')
+    await wrapper.setProps({ wallet: { ...wallet, connectionStatus: 'connected' } })
+    expect(card.find('.is-connected').text()).toBe('Connected')
+  }
+  wrapper.destroy()
+})
 
 function mountReveal (getWalletRecovery: jest.Mock) {
   return shallowMount(RecoveryPhrase, {

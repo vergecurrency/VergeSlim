@@ -9,11 +9,14 @@
 
       <div class="wallet-header">
         <wallet-card
+          class="wallet-settings-card"
           :wallet="wallet"
           :clickable="false"
           cornerless
           shadowless
-        />
+        >
+          <vws-status v-if="!isElectrumxWallet" :status="wallet.connectionStatus"/>
+        </wallet-card>
       </div>
 
       <br>
@@ -132,6 +135,12 @@
 .wallet-header {
   margin: -20px -20px 0;
 }
+
+.settings-hide-overlay .wallet-header .wallet-settings-card {
+  height: auto;
+  min-height: 90px;
+  overflow-wrap: anywhere;
+}
 </style>
 
 <script>
@@ -141,12 +150,13 @@ import { mapActions, mapGetters } from 'vuex'
 import RecoveryPhrase from './RecoveryPhrase'
 import FormBox from '@/components/layout/FormBox'
 import WalletCard from '@/components/WalletCard'
+import VwsStatus from '@/components/labels/VwsStatus.vue'
 import ExportModal from '@/views/Wallet/Settings/ExportModal'
 import { isValidVwsApiUrl, resolveVwsApiUrl } from '@/utils/vwsApi'
 
 export default {
   name: 'wallet-settings-view',
-  components: { WalletCard, FormBox, RecoveryPhrase, FormSection, NavigationHeader },
+  components: { WalletCard, VwsStatus, FormBox, RecoveryPhrase, FormSection, NavigationHeader },
 
   data () {
     return {

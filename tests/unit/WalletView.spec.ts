@@ -1,5 +1,6 @@
 import { shallowMount, createLocalVue } from '@vue/test-utils'
 import WalletView from '@/views/Wallet/WalletView.vue'
+import VwsStatus from '@/components/labels/VwsStatus.vue'
 import Buefy from 'buefy'
 import VueRouter from 'vue-router'
 
@@ -25,6 +26,7 @@ test('should render correct contents', () => {
   }
 
   const wrapper = shallowMount(WalletView, {
+    stubs: { VwsStatus },
     localVue,
     propsData: {
       wallet
@@ -131,6 +133,7 @@ test('renders disconnected vws api status', () => {
   }
 
   const wrapper = shallowMount(WalletView, {
+    stubs: { VwsStatus },
     localVue,
     propsData: {
       wallet
