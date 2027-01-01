@@ -35,11 +35,11 @@ const DEFAULT_ELECTRUM_SERVERS: ElectrumServerConfig[] = [
 ]
 
 export const getTestnetElectrumServer = (): ElectrumServerConfig => ({
-  id: 'testnet-electrum-verge-cloud-tcp',
+  id: 'testnet-electrum-verge-cloud-ssl',
   label: 'Verge Testnet',
   host: 'testnet.electrum-verge.cloud',
-  port: 51001,
-  protocol: 'tcp',
+  port: 51002,
+  protocol: 'ssl',
   source: 'default'
 })
 
