@@ -19,7 +19,7 @@ export default {
   },
   computed: {
     amountFormatted () {
-      const amount = this.formatAmountFromSatoshis(this.amount, this.$electron.remote.app.getLocale())
+      const amount = this.formatAmountFromSatoshis(this.amount, navigator.language)
 
       switch (this.action) {
         case 'sent':

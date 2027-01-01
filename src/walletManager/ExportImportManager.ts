@@ -38,7 +38,7 @@ export default class ExportImportManager {
   }
 
   public async readWallet (file: File, encryptionPassword: () => Promise<string>): Promise<WalletConfigItem> {
-    const content = fs.readFileSync(file.path).toString()
+    const content = await file.text()
     let parsed = JSON.parse(content)
 
     if (!this.isWalletConfig(parsed)) {

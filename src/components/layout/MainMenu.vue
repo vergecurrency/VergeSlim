@@ -203,6 +203,7 @@ export default {
         return this.$i18n.t('main.status.readyForWallet')
       }
 
+      if (this.wallets.some(wallet => wallet.pendingHistoryIds?.length)) return 'Transaction history is incomplete'
       return this.$i18n.t('main.status.walletReadyDetail')
     },
 

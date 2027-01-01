@@ -21,7 +21,11 @@ Vue.use(walletManager, { store })
 Vue.use(authManager)
 Vue.config.productionTip = false
 Vue.prototype.$http = axios
-Vue.prototype.$electron = electron
+Vue.prototype.$electron = {
+  ipcRenderer: electron.ipcRenderer,
+  clipboard: { writeText: (text: string, target?: string) => electron.ipcRenderer.invoke('wallet-copy-text', text, target) },
+  shell: { openExternal: (url: string) => electron.ipcRenderer.invoke('wallet-open-link', url) }
+}
 
 new Vue({
   i18n,

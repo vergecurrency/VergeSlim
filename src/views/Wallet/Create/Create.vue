@@ -114,7 +114,6 @@
 
 <script>
 import constants from '@/utils/constants'
-import { shell } from 'electron'
 import ExportModal from '@/views/Wallet/Settings/ExportModal'
 
 export default {
@@ -199,7 +198,7 @@ export default {
       this.$buefy.dialog.confirm({
         message: this.$i18n.t('createWallet.openTermsOfUseConfirm'),
         onConfirm: () => {
-          shell.openExternal(constants.termsOfUse)
+          this.$electron.shell.openExternal(constants.termsOfUse)
         }
       })
     },

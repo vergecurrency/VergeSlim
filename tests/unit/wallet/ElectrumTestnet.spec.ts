@@ -180,7 +180,7 @@ test('creates a separate testnet wallet offline from the existing seed and passp
   const config = manager.stored.get(wallet.identifier)
   expect(config).toMatchObject({
     network: 'testnet', mnemonicPassphrase: 'fixture', paperkey: mnemonic,
-    electrumServer: 'tcp://testnet.electrum-verge.cloud:51001'
+    electrumServer: 'ssl://testnet.electrum-verge.cloud:51002'
   })
   expect(wallet.identifier).not.toBe(source.identifier)
   expect(manager.getWallet(source.identifier)?.info?.wallet.network).toBe('livenet')
@@ -198,11 +198,11 @@ test('creates a separate testnet wallet offline from the existing seed and passp
   wallet.close()
 })
 
-test('fails testnet requests without trying any mainnet server', async () => {
-  const wallet = new ElectrumXWallet({ ...source, network: 'testnet' }, mainnetServer)
+test('reopens an old testnet wallet using TLS without falling back to plaintext or mainnet', async () => {
+  const wallet = new ElectrumXWallet({ ...source, network: 'testnet', electrumServer: 'tcp://testnet.electrum-verge.cloud:51001' }, mainnetServer)
   const servers: string[] = []
   const ping = jest.spyOn(ElectrumXClient.prototype, 'ping').mockImplementation(async function (this: ElectrumXClient) {
-    servers.push(this.getServer().host)
+    servers.push(serializeElectrumServer(this.getServer()))
     throw new Error('offline')
   })
   try {
@@ -210,7 +210,8 @@ test('fails testnet requests without trying any mainnet server', async () => {
     expect(wallet.info?.wallet).toMatchObject({ electrumConnected: false, electrumSyncing: true })
     await expect(opening).rejects.toThrow('offline')
     expect(wallet.info?.wallet).toMatchObject({ electrumConnected: false, electrumSyncing: false })
-    expect(servers).toEqual([testnetServer.host])
+    expect(servers).toEqual(['ssl://testnet.electrum-verge.cloud:51002'])
+    expect(wallet.getWalletConfig().electrumServer).toBe(servers[0])
     await expect(wallet.setElectrumServer(mainnetServer)).rejects.toThrow('testnet')
     expect(() => new ElectrumXWallet({ ...source }, testnetServer)).toThrow('mainnet')
   } finally {

@@ -1,4 +1,5 @@
 import Balance from '@/walletManager/models/Balance'
+import { ElectrumHistoryProgress } from '@/utils/electrumHistoryProgress'
 
 export default interface Info {
   name: string
@@ -10,9 +11,11 @@ export default interface Info {
     singleAddress: boolean
     supportsSending?: boolean
     electrumConnected?: boolean
+    electrumWaiting?: boolean
+    electrumStartupStage?: 'Finding wallet addresses' | 'Checking address balances'
     electrumSyncing?: boolean
     electrumSyncingHistory?: boolean
-    electrumHistoryProgress?: { completed: number, total: number }
+    electrumHistoryProgress?: ElectrumHistoryProgress
     electrumServer?: string
   }
 }

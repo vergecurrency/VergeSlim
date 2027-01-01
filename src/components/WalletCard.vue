@@ -25,6 +25,7 @@
 
 <script>
 import Money from '@/components/labels/Money'
+import { formatHistoryProgress } from '@/utils/electrumHistoryProgress'
 
 export default {
   name: 'WalletCard',
@@ -71,26 +72,29 @@ export default {
       return this.wallet && this.wallet.info && this.wallet.info.wallet && this.wallet.info.wallet.backend === 'electrumx'
     },
     electrumStatusClass () {
-      if (this.wallet.info.wallet.electrumSyncing) {
+      if (this.wallet.info.wallet.electrumSyncing || this.wallet.info.wallet.electrumWaiting) {
         return 'is-syncing'
       }
 
       return this.wallet.info.wallet.electrumConnected ? 'is-connected' : 'is-disconnected'
     },
     electrumStatusLabel () {
+      if (this.wallet.info.wallet.electrumWaiting) return 'Waiting to sync'
+      if (this.wallet.info.wallet.electrumStartupStage) return this.wallet.info.wallet.electrumStartupStage
       const progress = this.wallet.info.wallet.electrumHistoryProgress
       if (progress) {
-        return `Checking transaction details (${progress.completed}/${progress.total})`
+        return formatHistoryProgress(progress)
       }
 
       if (this.wallet.info.wallet.electrumSyncingHistory) {
-        return 'Connected - loading transaction history'
+        return 'Connected - finding wallet addresses'
       }
 
       if (this.wallet.info.wallet.electrumSyncing) {
         return this.wallet.info.wallet.electrumConnected ? 'Connected - retrieving wallet info' : 'Connecting to ElectrumX'
       }
 
+      if (this.wallet.info.wallet.electrumConnected && this.wallet.pendingHistoryIds?.length) return 'Connected - history incomplete'
       return this.wallet.info.wallet.electrumConnected ? 'ElectrumX connected' : 'ElectrumX disconnected'
     }
   }

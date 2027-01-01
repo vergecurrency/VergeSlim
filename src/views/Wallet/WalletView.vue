@@ -127,13 +127,17 @@
       This ElectrumX wallet is in compatibility mode. Receive and balance lookup are available now; send support is coming next.
     </b-notification>
 
-    <div v-if="hasTransactions" class="box is-paddingless is-clipped wallet-transaction-list">
+    <div v-if="hasTransactions || pendingHistoryIds.length" class="box is-paddingless is-clipped wallet-transaction-list">
       <transaction-row
         v-for="transaction in transactions"
         :key="transaction.txid"
         :txid="transaction.txid"
         :wallet="wallet"
       />
+      <div v-for="id in pendingHistoryIds" :key="id" class="wallet-history-preview">
+        <code>{{ id }}</code>
+        <small>{{ wallet.info.wallet.electrumSyncingHistory ? 'Loading details' : 'Details unavailable' }}</small>
+      </div>
     </div>
     <div v-else class="box section has-text-centered wallet-empty-state">
       <b-icon icon="list-ul" size="is-large"/>
@@ -147,6 +151,7 @@
 import TransactionRow from '@/components/TransactionRow'
 import Money from '@/components/labels/Money'
 import TxProposalsModal from '@/views/Wallet/TxProposalsModal'
+import { formatHistoryProgress } from '@/utils/electrumHistoryProgress'
 
 export default {
   name: 'wallet-view',
@@ -165,6 +170,9 @@ export default {
   computed: {
     transactions () {
       return this.wallet.transactions || []
+    },
+    pendingHistoryIds () {
+      return this.wallet.pendingHistoryIds || []
     },
     hasTransactions () {
       return this.wallet && this.wallet.transactions && this.wallet.transactions.length > 0
@@ -209,6 +217,7 @@ export default {
         : ''
     },
     electrumStatusClass () {
+      if (this.isElectrumxWallet && this.wallet.info.wallet.electrumWaiting) return 'is-syncing'
       if (this.electrumSyncing) {
         return 'is-syncing'
       }
@@ -216,19 +225,22 @@ export default {
       return this.electrumConnected ? 'is-connected' : 'is-disconnected'
     },
     electrumStatusLabel () {
+      if (this.isElectrumxWallet && this.wallet.info.wallet.electrumWaiting) return 'Waiting to sync'
+      if (this.isElectrumxWallet && this.wallet.info.wallet.electrumStartupStage) return this.wallet.info.wallet.electrumStartupStage
       const progress = this.isElectrumxWallet && this.wallet.info.wallet.electrumHistoryProgress
       if (progress) {
-        return `Checking transaction details (${progress.completed}/${progress.total})`
+        return formatHistoryProgress(progress)
       }
 
       if (this.isElectrumxWallet && this.wallet.info.wallet.electrumSyncingHistory) {
-        return 'ElectrumX connected - loading transaction history'
+        return 'ElectrumX connected - finding wallet addresses'
       }
 
       if (this.electrumSyncing) {
         return this.electrumConnected ? 'ElectrumX connected - retrieving wallet info' : 'Connecting to ElectrumX'
       }
 
+      if (this.electrumConnected && this.pendingHistoryIds.length) return 'Connected - history incomplete'
       return this.electrumConnected ? 'ElectrumX connected' : 'ElectrumX disconnected'
     },
     electrumConnected () {
@@ -281,6 +293,14 @@ export default {
 </script>
 
 <style>
+.wallet-history-preview {
+  padding: 1em 1.25em;
+  border-bottom: 1px solid rgba(83, 243, 255, 0.12);
+}
+.wallet-history-preview code {
+  display: block;
+  overflow-wrap: anywhere;
+}
 .wallet-header-box {
   display: grid;
   grid-template-columns: 1fr;

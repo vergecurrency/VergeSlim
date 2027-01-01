@@ -1,4 +1,5 @@
 import Info from '@/walletManager/models/Info'
+import { ElectrumHistoryProgress } from '@/utils/electrumHistoryProgress'
 import Balance, { BalanceAddress } from '@/walletManager/models/Balance'
 import Tx from '@/walletManager/models/Tx'
 import Log from 'electron-log'
@@ -14,7 +15,7 @@ import ElectrumXClient, {
   ElectrumTransactionVin
 } from '@/walletManager/electrumx/ElectrumXClient'
 import {
-  deriveElectrumAddressAt,
+  createLegacyAddressDeriver,
   createElectrumAccountPrivateKey,
   deriveElectrumPrivateKeyForPath
 } from '@/walletManager/electrumx/derive'
@@ -39,6 +40,9 @@ import WalletUtils from 'bitcore-wallet-client-xvg/lib/common/utils'
 const ADDRESS_GAP_LIMIT = 20
 const MAX_ADDRESS_SCAN = 200
 const ADDRESS_SCAN_BATCH_SIZE = 6
+const HISTORY_BATCH_SIZE = 4
+const HISTORY_PROBE_TIMEOUT_MS = 8000
+const HISTORY_RETRY_INTERVAL_MS = 2 * 60 * 1000
 const FULL_SYNC_INTERVAL_MS = 10 * 60 * 1000
 const KEEPALIVE_INTERVAL_MS = 3 * 60 * 1000
 const FALLBACK_FEE_PER_KB = constants.feePerKb
@@ -51,6 +55,7 @@ export default class ElectrumXWallet {
   protected walletConfig: WalletConfigItem
   protected client: ElectrumXClient
   private readonly publicPqAddresses = new Map<string, AddressInfo>()
+  private legacyAddressDeriver?: ReturnType<typeof createLegacyAddressDeriver>
   protected hasScannedAddressSpace: boolean
   protected useTor: boolean
   protected transactionDetails: Map<string, ElectrumTransaction>
@@ -59,7 +64,8 @@ export default class ElectrumXWallet {
   protected configDirty: boolean
   protected refreshPromise: Promise<Info> | null
   protected txHistoryPromise: Promise<Tx[]> | null
-  protected txClassificationPromise: Promise<void> | null
+  private historyReadClient: ElectrumXClient | null = null
+  public pendingHistoryIds: string[] = []
   protected classifiedTransactions = new Map<string, number>()
   protected classifiedAddressKey = ''
   protected subscribedAddresses: Set<string>
@@ -112,7 +118,6 @@ export default class ElectrumXWallet {
     this.configDirty = false
     this.refreshPromise = null
     this.txHistoryPromise = null
-    this.txClassificationPromise = null
     this.subscribedAddresses = new Set()
     this.subscriptionRefreshTimer = null
     this.subscriptionStartTimer = null
@@ -149,6 +154,7 @@ export default class ElectrumXWallet {
         singleAddress: walletConfig.singleAddress === true,
         supportsSending: true,
         electrumConnected: false,
+        electrumWaiting: true,
         electrumSyncing: false,
         electrumServer: this.getElectrumServerLabel()
       }
@@ -188,15 +194,15 @@ export default class ElectrumXWallet {
 
     if (Date.now() >= this.nextFullSyncAt || !this.client.isConnected() || !this.info?.wallet.electrumConnected) {
       const client = this.client
+      const justDiscovered = new Map<string, ElectrumHistoryEntry[]>()
       if (this.refreshPromise) {
         await this.refreshPromise
       } else if (this.addressBalances.size === 0 || !this.info?.wallet.electrumConnected || !client.isConnected() || this.nextFullSyncAt !== 0) {
-        await this.refreshWalletState()
+        await this.refreshWalletState(false, justDiscovered)
       }
-      await this.fetchTxHistory()
-      await this.txClassificationPromise
+      await this.fetchTxHistory(false, justDiscovered)
       if (this.client === client) {
-        this.nextFullSyncAt = Date.now() + FULL_SYNC_INTERVAL_MS
+        this.nextFullSyncAt = Date.now() + (this.pendingHistoryIds.length ? HISTORY_RETRY_INTERVAL_MS : FULL_SYNC_INTERVAL_MS)
       }
       return
     }
@@ -235,20 +241,15 @@ export default class ElectrumXWallet {
     return true
   }
 
-  public async fetchTxHistory (useAddressCache = false): Promise<Tx[]> {
+  public async fetchTxHistory (useAddressCache = false, justDiscovered?: Map<string, ElectrumHistoryEntry[]>): Promise<Tx[]> {
     if (this.txHistoryPromise) {
       return this.txHistoryPromise
     }
 
-    if (this.txClassificationPromise) {
-      await this.txClassificationPromise
-      return this.fetchTxHistory(useAddressCache)
-    }
-
-    this.txHistoryPromise = this.fetchTxHistoryInternal(useAddressCache)
+    this.txHistoryPromise = this.fetchTxHistoryInternal(useAddressCache, justDiscovered)
       .finally(() => {
         this.txHistoryPromise = null
-        if (this.info?.wallet.electrumConnected && !this.txClassificationPromise) {
+        if (this.info?.wallet.electrumConnected) {
           this.setElectrumConnectionState(true, false)
         }
       })
@@ -505,7 +506,6 @@ export default class ElectrumXWallet {
 
     this.close()
     await Promise.allSettled([this.refreshPromise, this.txHistoryPromise, this.subscriptionSyncPromise, this.serverPingPromise])
-    await this.txClassificationPromise
     this.client = new ElectrumXClient(server, this.useTor)
     this.hasScannedAddressSpace = false
     this.classifiedTransactions.clear()
@@ -516,6 +516,8 @@ export default class ElectrumXWallet {
   }
 
   public close (): void {
+    this.legacyAddressDeriver = undefined
+    this.historyReadClient?.close()
     this.publicPqAddresses.clear()
     this.fallbackClient?.close()
     this.fallbackClient = null
@@ -584,12 +586,12 @@ export default class ElectrumXWallet {
     ).privateKey
   }
 
-  protected async refreshWalletState (useAddressCache = false): Promise<Info> {
+  protected async refreshWalletState (useAddressCache = false, justDiscovered?: Map<string, ElectrumHistoryEntry[]>): Promise<Info> {
     if (this.refreshPromise) {
       return this.refreshPromise
     }
 
-    this.refreshPromise = this.refreshWalletStateInternal(useAddressCache)
+    this.refreshPromise = this.refreshWalletStateInternal(useAddressCache, justDiscovered)
       .finally(() => {
         this.refreshPromise = null
       })
@@ -657,9 +659,9 @@ export default class ElectrumXWallet {
     }
   }
 
-  protected async refreshWalletStateInternal (useAddressCache: boolean): Promise<Info> {
+  protected async refreshWalletStateInternal (useAddressCache: boolean, justDiscovered?: Map<string, ElectrumHistoryEntry[]>): Promise<Info> {
     try {
-      if (this.isTestnet && !this.client.isConnected()) {
+      if (!this.client.isConnected()) {
         this.setElectrumConnectionState(false, true)
       }
       if (!useAddressCache || !this.client.isConnected()) {
@@ -667,8 +669,9 @@ export default class ElectrumXWallet {
         this.nextKeepaliveAt = Date.now() + KEEPALIVE_INTERVAL_MS
       }
       this.setElectrumConnectionState(true, true)
-
-      const activeAddresses = await this.ensureAddressSpace()
+      if (this.info) this.info.wallet.electrumStartupStage = 'Finding wallet addresses'
+      const activeAddresses = await this.ensureAddressSpace(justDiscovered)
+      if (this.info) this.info.wallet.electrumStartupStage = 'Checking address balances'
 
       const balanceByAddress = await Promise.all(activeAddresses.map(async address => {
         const cached = useAddressCache && this.addressBalances.get(address.address)
@@ -730,20 +733,23 @@ export default class ElectrumXWallet {
     }
   }
 
-  protected async fetchTxHistoryInternal (useAddressCache: boolean): Promise<Tx[]> {
+  protected async fetchTxHistoryInternal (useAddressCache: boolean, justDiscovered = new Map<string, ElectrumHistoryEntry[]>()): Promise<Tx[]> {
     this.setElectrumConnectionState(this.info?.wallet.electrumConnected === true, true, true)
 
-    const walletAddresses = await this.ensureAddressSpace()
+    const walletAddresses = await this.ensureAddressSpace(justDiscovered)
     const addressByValue = new Map(walletAddresses.map(address => [address.address, address]))
     const walletAddressSet = new Set(walletAddresses.map(address => address.address))
     const historyMap = new Map<string, ElectrumHistoryEntry>()
 
+    let addressesChecked = 0
+    this.setHistoryProgress('addresses', 0, walletAddresses.length)
     const historyResults = await Promise.all(walletAddresses.map(async info => {
       const { address } = info
       const cached = useAddressCache && this.addressHistories.get(address)
-      const history = cached || await this.client.getHistory(address)
+      const history = cached || justDiscovered.get(address) || await this.client.getHistory(address)
       this.addressHistories.set(address, history)
       if (history.length) this.notePqHistory(info)
+      this.setHistoryProgress('addresses', ++addressesChecked, walletAddresses.length)
       return history
     }))
 
@@ -763,9 +769,6 @@ export default class ElectrumXWallet {
       this.classifiedTransactions.clear()
     }
 
-    const displayed = new Map(this.transactions.filter(transaction => historyMap.has(transaction.txid)).map(transaction => [transaction.txid, transaction]))
-    const transactionDetailsByHash = new Map<string, ElectrumTransaction>()
-
     for (const [txid, height] of this.classifiedTransactions) {
       const entry = historyMap.get(txid)
       if (!entry || entry.height !== height) {
@@ -774,7 +777,7 @@ export default class ElectrumXWallet {
       }
     }
 
-    this.transactions = Array.from(displayed.values())
+    this.transactions = this.transactions.filter(tx => this.classifiedTransactions.has(tx.txid))
 
     const historyEntries = Array.from(historyMap.values())
       .filter(entry => !this.classifiedTransactions.has(entry.txHash))
@@ -794,99 +797,66 @@ export default class ElectrumXWallet {
         return right.height - left.height
       })
 
-    await Promise.all(historyEntries.map(async entry => {
-      try {
-        const transactionDetails = await this.getTransactionDetails(entry.txHash)
-        transactionDetailsByHash.set(entry.txHash, transactionDetails)
-        const provisionalTransaction = this.buildProvisionalTransaction(entry, transactionDetails, walletAddressSet, addressByValue)
-
-        if (provisionalTransaction && !displayed.has(entry.txHash)) {
-          displayed.set(entry.txHash, provisionalTransaction)
-          this.transactions = Array.from(displayed.values()).sort((left, right) => right.time - left.time)
-        }
-      } catch (error) {
-        Log.warn(`Unable to load ElectrumX transaction ${entry.txHash}: ${String(error)}`)
-      }
-    }))
-
-    if (historyEntries.length > 0) {
-      this.startTransactionClassification(historyEntries, walletAddressSet, addressByValue, transactionDetailsByHash)
-    }
+    this.pendingHistoryIds = historyEntries.map(entry => entry.txHash)
     this.scheduleAddressSubscriptions(walletAddresses)
-
+    let completed = 0
+    const total = historyEntries.length
+    this.setHistoryProgress('details', completed, total)
+    const servers = getDefaultElectrumServers().filter(server => server.protocol === 'ssl')
+    // Saved wallet URLs retain the endpoint, not the server list's source metadata.
+    const current = serializeElectrumServer(this.client.getServer())
+    const alternate = !this.isTestnet && servers.some(server => serializeElectrumServer(server) === current)
+      ? servers.find(server => serializeElectrumServer(server) !== current)
+      : undefined
+    const load = async (entry: ElectrumHistoryEntry, timeoutMs?: number) => {
+      try {
+        const transaction = await this.buildTransaction(entry, walletAddressSet, addressByValue, timeoutMs)
+        if (transaction) {
+          this.transactions = [...this.transactions, transaction].sort((left, right) => right.time - left.time)
+        }
+        this.classifiedTransactions.set(entry.txHash, entry.height)
+        this.pendingHistoryIds = this.pendingHistoryIds.filter(id => id !== entry.txHash)
+        this.setHistoryProgress('details', ++completed, total)
+        return true
+      } catch (error) {
+        if (/server busy|timed out|excessive resource usage|rate limit|ECONN|ENOTFOUND|socket closed|disconnected/i.test(String(error))) return false
+        Log.warn(`Unable to load ElectrumX history entry: ${String(error)}`)
+        return !this.client.isClosed()
+      }
+    }
+    try {
+      for (let offset = 0; offset < total && !this.client.isClosed();) {
+        const probe = offset === 0 && !!alternate
+        const batch = historyEntries.slice(offset, offset + (probe ? 1 : HISTORY_BATCH_SIZE))
+        offset += batch.length
+        const available = await Promise.all(batch.map(entry => load(entry, probe ? HISTORY_PROBE_TIMEOUT_MS : undefined)))
+        if (available.every(Boolean)) continue
+        // Only use another bundled mainnet endpoint for read-only history, with the same Tor policy.
+        if (this.historyReadClient || this.client.isClosed() || !alternate) break
+        this.historyReadClient = new ElectrumXClient(alternate, this.useTor)
+        Log.info(`ElectrumX history reads switching to ${alternate.host} after a timeout or busy response`)
+        this.setHistoryProgress('retrying', completed, total)
+        const retried = await Promise.all(batch.filter((_, i) => !available[i]).map(entry => load(entry)))
+        if (!retried.every(Boolean)) break
+      }
+    } finally {
+      this.historyReadClient?.close()
+      this.historyReadClient = null
+    }
     return this.transactions
   }
 
-  protected startTransactionClassification (
-    historyEntries: ElectrumHistoryEntry[],
-    walletAddressSet: Set<string>,
-    addressByValue: Map<string, AddressInfo>,
-    transactionDetailsByHash: Map<string, ElectrumTransaction>
-  ): void {
-    if (this.txClassificationPromise) {
-      return
-    }
-
-    this.txClassificationPromise = this.classifyTransactions(historyEntries, walletAddressSet, addressByValue, transactionDetailsByHash)
-      .catch(error => {
-        Log.warn(`Unable to complete ElectrumX transaction classification: ${String(error)}`)
-      })
-      .finally(() => {
-        this.txClassificationPromise = null
-        if (this.info?.wallet.electrumConnected && !this.txHistoryPromise) {
-          this.setElectrumConnectionState(true, false)
-        }
-      })
-  }
-
-  protected async classifyTransactions (
-    historyEntries: ElectrumHistoryEntry[],
-    walletAddressSet: Set<string>,
-    addressByValue: Map<string, AddressInfo>,
-    transactionDetailsByHash: Map<string, ElectrumTransaction>
-  ): Promise<void> {
-    let completed = 0
-    const total = historyEntries.length
-    this.setHistoryProgress(completed, total)
-    Log.info(`ElectrumX wallet "${this.name}" checking details for ${total} transactions`)
-
-    for (const entry of historyEntries) {
-      try {
-        const transaction = await this.buildTransaction(
-          entry,
-          walletAddressSet,
-          addressByValue,
-          transactionDetailsByHash.get(entry.txHash)
-        )
-
-        const existingTransactions = this.transactions.filter(existing => existing.txid !== entry.txHash)
-
-        if (transaction) {
-          existingTransactions.push(transaction)
-        }
-
-        this.transactions = existingTransactions.sort((left, right) => right.time - left.time)
-        this.classifiedTransactions.set(entry.txHash, entry.height)
-      } catch (error) {
-        Log.warn(`Unable to classify ElectrumX transaction ${entry.txHash}: ${String(error)}`)
-      } finally {
-        this.setHistoryProgress(++completed, total)
-      }
-    }
-    Log.info(`ElectrumX wallet "${this.name}" finished checking transaction details`)
-  }
-
-  protected setHistoryProgress (completed: number, total: number): void {
-    if (this.info?.wallet.electrumSyncingHistory) {
+  protected setHistoryProgress (stage: ElectrumHistoryProgress['stage'], completed: number, total: number): void {
+    if (total && this.info?.wallet.electrumSyncingHistory) {
       this.info = {
         ...this.info,
-        wallet: { ...this.info.wallet, electrumHistoryProgress: { completed, total } }
+        wallet: { ...this.info.wallet, electrumHistoryProgress: { stage, completed, total } }
       }
     }
   }
 
   protected isSyncingTransactions (): boolean {
-    return Boolean(this.txHistoryPromise || this.txClassificationPromise)
+    return Boolean(this.txHistoryPromise)
   }
 
   protected setElectrumConnectionState (connected: boolean, syncing: boolean = false, syncingHistory: boolean = false): void {
@@ -911,6 +881,7 @@ export default class ElectrumXWallet {
         supportsSending: true,
         electrumConnected: connected,
         electrumSyncing: syncing,
+        electrumStartupStage: undefined,
         electrumSyncingHistory: connected && syncingHistory,
         electrumServer: this.getElectrumServerLabel()
       }
@@ -923,14 +894,14 @@ export default class ElectrumXWallet {
     return `${server.host}:${server.port} (${protocolLabel})`
   }
 
-  protected async ensureAddressSpace (): Promise<AddressInfo[]> {
+  protected async ensureAddressSpace (justDiscovered?: Map<string, ElectrumHistoryEntry[]>): Promise<AddressInfo[]> {
     let activeAddresses = this.addresses
 
     if (!this.hasScannedAddressSpace || activeAddresses.length === 0) {
       activeAddresses = []
       for (const pq of this.isTestnet ? [false, true] : [false]) {
         for (const change of [0, 1] as const) {
-          activeAddresses.push(...await this.discoverAddresses(change, pq))
+          activeAddresses.push(...await this.discoverAddresses(change, pq, justDiscovered))
         }
         const state = this.getDiscovery(pq)
         if (!this.isTestnet || state.nextExternalIndex < MAX_ADDRESS_SCAN) activeAddresses.push(this.buildAddressInfo(0, state.nextExternalIndex, pq))
@@ -1012,7 +983,6 @@ export default class ElectrumXWallet {
 
   protected async refreshChangedAddresses (): Promise<void> {
     await Promise.allSettled([this.refreshPromise, this.txHistoryPromise])
-    await this.txClassificationPromise
     if (this.changedAddresses.size === 0) {
       return
     }
@@ -1026,7 +996,7 @@ export default class ElectrumXWallet {
     await this.fetchTxHistory(true)
   }
 
-  protected async discoverAddresses (change: 0 | 1, pq = false): Promise<AddressInfo[]> {
+  protected async discoverAddresses (change: 0 | 1, pq = false, justDiscovered?: Map<string, ElectrumHistoryEntry[]>): Promise<AddressInfo[]> {
     const state = this.getDiscovery(pq)
     const previousCount = change === 0 ? state.discoveredExternalCount : state.discoveredChangeCount
     const persistedCount = this.isTestnet ? Math.min(previousCount, MAX_ADDRESS_SCAN) : previousCount
@@ -1038,7 +1008,7 @@ export default class ElectrumXWallet {
 
     while (consecutiveUnused < ADDRESS_GAP_LIMIT && index < MAX_ADDRESS_SCAN) {
       const remaining = MAX_ADDRESS_SCAN - index
-      const batchSize = Math.min(ADDRESS_SCAN_BATCH_SIZE, remaining)
+      const batchSize = Math.min(ADDRESS_SCAN_BATCH_SIZE, remaining, ADDRESS_GAP_LIMIT - consecutiveUnused)
       const batch = Array.from({ length: batchSize }, (_, offset) => {
         const addressIndex = index + offset
         const addressInfo = this.buildAddressInfo(change, addressIndex, pq)
@@ -1052,6 +1022,7 @@ export default class ElectrumXWallet {
       const batchResults = await Promise.all(batch)
 
       for (const result of batchResults) {
+        justDiscovered?.set(result.addressInfo.address, result.history)
         if (result.history.length > 0) {
           this.notePqHistory(result.addressInfo)
           if (this.isTestnet) {
@@ -1199,9 +1170,9 @@ export default class ElectrumXWallet {
     entry: ElectrumHistoryEntry,
     walletAddressSet: Set<string>,
     addressByValue: Map<string, AddressInfo>,
-    transactionDetails?: ElectrumTransaction
+    timeoutMs?: number
   ): Promise<Tx | null> {
-    const transaction = transactionDetails || await this.getTransactionDetails(entry.txHash)
+    const transaction = await this.getTransactionDetails(entry.txHash, timeoutMs)
     const outputBreakdown = this.getTransactionOutputBreakdown(transaction, walletAddressSet)
     const inputBreakdown = await this.getTransactionInputBreakdown(transaction, walletAddressSet)
     const confirmations = Number(transaction.confirmations || (entry.height > 0 ? 1 : 0))
@@ -1229,38 +1200,7 @@ export default class ElectrumXWallet {
     }
   }
 
-  protected buildProvisionalTransaction (
-    entry: ElectrumHistoryEntry,
-    transaction: ElectrumTransaction,
-    walletAddressSet: Set<string>,
-    addressByValue: Map<string, AddressInfo>
-  ): Tx | null {
-    const outputBreakdown = this.getTransactionOutputBreakdown(transaction, walletAddressSet)
-    const confirmations = Number(transaction.confirmations || (entry.height > 0 ? 1 : 0))
-    const action = confirmations > 0 ? 'received' : 'receiving'
-    const amount = outputBreakdown.walletValue
-    const time = Number(transaction.blocktime || transaction.time || Math.floor(Date.now() / 1000))
-
-    if (amount <= 0) {
-      return null
-    }
-
-    return {
-      id: transaction.txid,
-      txid: transaction.txid,
-      confirmations,
-      blockheight: entry.height,
-      fees: 0,
-      time,
-      size: Number(transaction.size || 0),
-      action,
-      amount,
-      outputs: this.resolveDisplayOutputs(action, outputBreakdown, addressByValue),
-      createdOn: time
-    }
-  }
-
-  protected async getTransactionDetails (txid: string): Promise<ElectrumTransaction> {
+  protected async getTransactionDetails (txid: string, timeoutMs?: number): Promise<ElectrumTransaction> {
     const cached = this.transactionDetails.get(txid)
 
     if (cached) {
@@ -1272,7 +1212,7 @@ export default class ElectrumXWallet {
       return pending
     }
 
-    const request = this.client.getTransaction(txid, true).then(result => {
+    const request = (this.historyReadClient || this.client).getTransaction(txid, true, timeoutMs).then(result => {
       if (typeof result === 'string') {
         throw new Error(`ElectrumX returned non-verbose transaction data for ${txid}`)
       }
@@ -1428,15 +1368,12 @@ export default class ElectrumXWallet {
     const path = `m/${change}/${index}`
     const cached = pq && this.publicPqAddresses.get(path)
     if (cached) return cached
+    if (!pq && !this.legacyAddressDeriver) {
+      this.legacyAddressDeriver = createLegacyAddressDeriver(this.walletConfig.paperkey, this.walletConfig.mnemonicPassphrase || '', this.walletConfig.network)
+    }
     const derived = pq ? this.withPqAccount(account => withPqKey(account, path, (key, address) => ({
       address, path: 'pq:' + path, isChange: change === 1, publicKeys: [Buffer.from(key.publicKey).toString('hex')]
-    }))) : deriveElectrumAddressAt(
-      this.walletConfig.paperkey,
-      this.walletConfig.mnemonicPassphrase || '',
-      change,
-      index,
-      this.walletConfig.network
-    )
+    }))) : this.legacyAddressDeriver!(change, index)
 
     const info = {
       address: derived.address,
