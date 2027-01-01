@@ -76,7 +76,7 @@
                   </b-table-column>
 
                   <b-table-column field="amount" label="Amount" sortable v-slot="{ row }">
-                    {{ formatAmountFromSatoshis(row.amount, $electron.remote.app.getLocale()) }}
+                    {{ formatAmountFromSatoshis(row.amount, displayLocale) }}
                   </b-table-column>
 
                   <b-table-column header-class="is-narrow" v-slot="{ row }">
@@ -166,10 +166,14 @@ export default {
   },
 
   computed: {
+    displayLocale () {
+      return navigator.language
+    },
+
     unusedAddresses () {
       return this.wallet.addresses.map(address => ({
         ...address,
-        createdOn: moment(address.createdOn * 1000).locale(this.$electron.remote.app.getLocale()).format('lll')
+        createdOn: moment(address.createdOn * 1000).locale(this.displayLocale).format('lll')
       }))
     },
 

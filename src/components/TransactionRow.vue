@@ -73,7 +73,7 @@ export default {
     },
 
     timestamp () {
-      return moment(this.transaction.time * 1000).locale(this.$electron.remote.app.getLocale()).format('lll')
+      return moment(this.transaction.time * 1000).locale(navigator.language).format('lll')
     }
   }
 }

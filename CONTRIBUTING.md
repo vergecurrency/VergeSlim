@@ -74,6 +74,25 @@ to your fork until you have satisfied all feedback.
 
 Note: Code review is a burdensome but important part of the development process, and as such, certain types of pull requests are rejected. In general, if the **improvements** do not warrant the **review effort** required, the PR has a high chance of being rejected. It is up to the PR author to convince the reviewers that the changes warrant the review effort, and if reviewers are "Concept NAK'ing" the PR, the author may need to present arguments and/or do research backing their suggested changes.
 
+Testing an Electron upgrade
+---------------------------
+
+After installing the project's locked dependencies, run the recovery and
+testnet signing fixtures against a candidate Electron without changing the
+project lockfile. For example, from the repository root:
+
+```sh
+npm install --prefix .tmp/electron45-probe --no-save --no-audit --no-fund electron@45.8.3
+node .tmp/electron45-probe/node_modules/electron/install.js
+node scripts/test-electron-recovery.cjs .tmp/electron45-probe/node_modules/electron
+```
+
+This tests Electron's embedded Node runtime and loads the installed native
+modules. It does not launch the desktop wallet, access the OS keychain, or
+broadcast transactions. A passing probe does not replace a packaged-app test:
+verify existing settings, wallet restore, and Tor routing with a disposable
+profile before shipping a runtime change.
+
 Squashing Commits
 ---------------------------
 If your pull request is accepted for merging, you may be asked by a maintainer

@@ -11,6 +11,7 @@ import Tor from '@/http/tor'
 import ExportImportManager from '@/walletManager/ExportImportManager'
 import '@/utils/keytar/main'
 import '@/utils/ipcMainEvents'
+import { registerSettingsStorage } from '@/utils/settingsMain'
 import * as Utils from '@/utils'
 import { eventConstants } from '@/utils/constants'
 import { applyNodeProxyState } from '@/utils/nodeProxy'
@@ -703,7 +704,7 @@ function createWindow () {
   Menu.setApplicationMenu(null)
 
   if (process.platform === 'darwin') {
-    app.dock.setMenu(Menu.buildFromTemplate(dockTemplate))
+    app.dock?.setMenu(Menu.buildFromTemplate(dockTemplate))
   }
 
   const mainWindowState = ElectronWindowState({
@@ -736,7 +737,6 @@ function createWindow () {
     },
     webPreferences: {
       nodeIntegration: true,
-      enableRemoteModule: true,
       contextIsolation: false
     }
   })
@@ -746,7 +746,7 @@ function createWindow () {
 
   mainWindowState.manage(win)
 
-  if (process.env.WEBPACK_DEV_SERVER_URL) {
+  if (!app.isPackaged && process.env.WEBPACK_DEV_SERVER_URL) {
   // Load the url of the dev server if in development mode
     win!.loadURL(process.env.WEBPACK_DEV_SERVER_URL as string)
     if (!process.env.IS_TEST) {
@@ -825,10 +825,6 @@ app.on('activate', () => {
     createWindow()
   } else {
     win.show()
-    win.setTrafficLightPosition({
-      x: 12,
-      y: 36
-    })
   }
 })
 
@@ -874,6 +870,7 @@ app.on('ready', async () => {
   ElectronUtils.enforceMacOSAppLocation()
   applyNodeProxyState(true)
   migrateLegacyWalletState()
+  registerSettingsStorage(() => win, path.join(__dirname, 'index.html'), !app.isPackaged ? process.env.WEBPACK_DEV_SERVER_URL : undefined)
 
   createWindow()
   registerIpcHandlers()
@@ -897,6 +894,3 @@ if (Utils.isDevelopmentEnvironment()) {
     })
   }
 }
-
-// Will be default from Electron >= 9; So remove at that version.
-app.allowRendererProcessReuse = true
