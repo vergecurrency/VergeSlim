@@ -1,4 +1,4 @@
-import { app, protocol, nativeTheme, BrowserWindow, Menu, ipcMain, powerMonitor, net, screen } from 'electron'
+import { app, protocol, nativeTheme, BrowserWindow, Menu, ipcMain, powerMonitor, net, screen, session } from 'electron'
 import logger from 'electron-log'
 import ElectronWindowState from 'electron-window-state'
 import * as ElectronUtils from 'electron-util'
@@ -12,6 +12,7 @@ import ExportImportManager from '@/walletManager/ExportImportManager'
 import '@/utils/keytar/main'
 import '@/utils/ipcMainEvents'
 import { registerSettingsStorage } from '@/utils/settingsMain'
+import { networkRoute, savedTorEnabled } from '@/utils/networkRoute'
 import * as Utils from '@/utils'
 import { eventConstants } from '@/utils/constants'
 import { applyNodeProxyState } from '@/utils/nodeProxy'
@@ -32,6 +33,7 @@ logger.transports.file.level = 'debug'
 // be closed automatically when the JavaScript object is garbage collected.
 let win: BrowserWindow | null = null
 const TOR_SOCKS_PORT = 9999
+let useTor = true
 const TOR_HTTP_TUNNEL_PORT = 9998
 const LEGACY_USER_DATA_DIRECTORY = path.join(app.getPath('appData'), 'MyVergies')
 const TOR_BIN_PATH = path.join(app.getPath('appData'), 'MyVergies', 'bin', 'Tor')
@@ -119,13 +121,6 @@ const migrateLegacyWalletState = () => {
   fs.copyFileSync(legacyVuexStatePath, currentVuexStatePath)
   logger.info(`Migrated wallet state from ${legacyVuexStatePath} to ${currentVuexStatePath}`)
 }
-
-const activateTorProxy = (win: BrowserWindow) => win.webContents.session.setProxy({
-  proxyRules: `socks5://127.0.0.1:${TOR_SOCKS_PORT}`,
-  proxyBypassRules: '<local>, 192.168.1.1/16, fefe:13::abc/33'
-})
-
-const deactivateTorProxy = (win: BrowserWindow) => win.webContents.session.setProxy({ proxyRules: undefined })
 
 const requestJsonForSession = (
   targetSession: Electron.Session,
@@ -563,10 +558,6 @@ const ensureTorStarted = () => {
         torStartupPromise = null
         notifyTorStartupError(error)
 
-        if (win && !win.isDestroyed()) {
-          await deactivateTorProxy(win)
-        }
-
         throw error
       })
   }
@@ -575,20 +566,24 @@ const ensureTorStarted = () => {
 }
 
 const registerIpcHandlers = () => {
+  ipcMain.handle(eventConstants.restartNetwork, event => {
+    const contents = getMainWindowOrThrow().webContents
+    if (event.sender !== contents || event.senderFrame !== contents.mainFrame) throw new Error('Invalid sender')
+    // A process restart also tears down existing Electrum sockets and Node HTTP agents.
+    const portable = process.env.PORTABLE_EXECUTABLE_FILE
+    app.relaunch(portable ? { execPath: portable, args: process.argv.slice(1) } : {})
+    app.quit()
+  })
   ipcMain.handle(eventConstants.toggleTor, async (_event, arg: any) => {
     logger.info(`Tor toggle requested: activate=${arg.activate}`)
 
     const window = getMainWindowOrThrow()
     const shouldActivateTor = arg.activate === true
 
-    applyNodeProxyState(shouldActivateTor)
-
+    if (shouldActivateTor !== useTor) throw new Error('Network mode changed; restart required')
     if (shouldActivateTor) {
       await ensureTorStarted()
-      await activateTorProxy(window)
       await waitForTorCircuit(window)
-    } else {
-      await deactivateTorProxy(window)
     }
 
     logger.info(`Tor toggle applied: activate=${arg.activate}`)
@@ -597,6 +592,7 @@ const registerIpcHandlers = () => {
   })
 
   ipcMain.handle(eventConstants.getTorNetworkInfo, async () => {
+    if (!useTor) throw new Error('Tor is disabled')
     try {
       const window = getMainWindowOrThrow()
 
@@ -742,6 +738,7 @@ function createWindow () {
   })
 
   win.setMenuBarVisibility(false)
+  win.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
   win.removeMenu()
 
   mainWindowState.manage(win)
@@ -868,16 +865,18 @@ const startUpTorOnPort = (port: number, useLyrebirdBridges = false) => {
 // Some APIs can only be used after this event occurs.
 app.on('ready', async () => {
   ElectronUtils.enforceMacOSAppLocation()
-  applyNodeProxyState(true)
   migrateLegacyWalletState()
+  useTor = savedTorEnabled(readPersistedVuexState(getPersistedVuexStatePath(app.getPath('userData')))?.state)
+  applyNodeProxyState(useTor)
+  const route = networkRoute(useTor, TOR_SOCKS_PORT)
+  if (useTor && !app.isPackaged && process.env.WEBPACK_DEV_SERVER_URL) {
+    route.proxyBypassRules = 'localhost;127.0.0.1'
+  }
+  await session.defaultSession.setProxy(route)
   registerSettingsStorage(() => win, path.join(__dirname, 'index.html'), !app.isPackaged ? process.env.WEBPACK_DEV_SERVER_URL : undefined)
 
-  createWindow()
   registerIpcHandlers()
-
-  ensureTorStarted().catch(() => {
-    // Startup errors are surfaced through the IPC alert path.
-  })
+  createWindow()
 })
 
 // Exit cleanly on request from parent process in development mode.

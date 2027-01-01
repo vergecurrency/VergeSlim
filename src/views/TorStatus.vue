@@ -195,8 +195,17 @@ export default {
     },
 
     async changed () {
-      this.$store.dispatch('updateTorEnabled', this.torActivated)
-      await this.applyTorState()
+      const enabled = this.torActivated
+      this.torActivated = this.$store.getters.isTorEnabled
+      this.$buefy.dialog.confirm({
+        title: enabled ? 'Enable Tor?' : 'Use clearnet?',
+        message: enabled ? 'VergeSlim will restart and reconnect through Tor.' : 'VergeSlim will restart and connect directly. Services can see your IP address.',
+        confirmText: 'Restart',
+        onConfirm: async () => {
+          await this.$store.dispatch('updateTorEnabled', enabled)
+          await ipcRenderer.invoke(eventConstants.restartNetwork)
+        }
+      })
     }
   }
 }

@@ -14,9 +14,12 @@ import walletManager from '@/walletManager'
 import authManager from '@/authentication'
 import { ensureTorProxyState, markPrimaryApiReady } from '@/utils/torStartup'
 import { fetchXvgPrice } from '@/utils/priceApi'
+import { applyNodeProxyState } from '@/utils/nodeProxy'
 
 const PRICE_REFRESH_INTERVAL_MS = 60000
 
+// VWS uses Node HTTP in the renderer, separately from Chromium's proxy session.
+applyNodeProxyState(store.getters.isTorEnabled)
 Vue.use(walletManager, { store })
 Vue.use(authManager)
 Vue.config.productionTip = false

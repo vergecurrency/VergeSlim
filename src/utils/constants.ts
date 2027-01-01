@@ -1,4 +1,5 @@
 export const eventConstants = {
+  restartNetwork: 'RESTART_NETWORK',
   toggleTor: 'TOGGLE_TOR',
   toggledTor: 'TOR_TOGGLED',
   torStartupPhase: 'TOR_STARTUP_PHASE',
