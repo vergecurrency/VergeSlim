@@ -435,14 +435,14 @@ const buildHtml = () => {
         let label = 'Browse releases';
 
         if (isMac) {
-          href = githubUrl + '/releases/download/v' + version + '/' + encodeURIComponent('VergeSlim-v' + releaseVersion + '.dmg');
-          label = 'Download macOS v' + releaseVersion;
+          href = githubUrl + '/releases/latest';
+          label = 'Choose a macOS download';
         } else if (isWin) {
           href = githubUrl + '/releases/download/v' + version + '/' + encodeURIComponent('VergeSlim-v' + releaseVersion + '.exe');
           label = 'Download Windows v' + releaseVersion;
         } else if (isLinux) {
-          href = githubUrl + '/releases/download/v' + version + '/' + encodeURIComponent('VergeSlim-v' + releaseVersion + '.AppImage');
-          label = 'Download Linux v' + releaseVersion;
+          href = githubUrl + '/releases/latest';
+          label = 'Choose a Linux download';
         }
 
         button.href = href;

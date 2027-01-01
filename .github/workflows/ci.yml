@@ -14,8 +14,18 @@ env:
 
 jobs:
   linux-build:
-    name: Linux Build
-    runs-on: ubuntu-24.04
+    name: Linux Build (${{ matrix.deb_arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            deb_arch: amd64
+            targets: AppImage deb --x64
+          - runner: ubuntu-24.04-arm
+            deb_arch: arm64
+            targets: deb --arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -49,17 +59,36 @@ jobs:
       - name: Ensure Electron binary is installed
         run: node node_modules/electron/install.js
 
-      - name: Build AppImage
-        run: npm run electron:build:linux -- --publish never
+      - name: Build Linux packages
+        run: npm run electron:build -- --linux ${{ matrix.targets }} --publish never
+
+      - name: Install and smoke-test on Debian 13
+        run: |
+          docker run --rm -v "$PWD/dist_electron:/artifacts:ro" debian:13 \
+            bash -ec '
+              deb=(/artifacts/*.deb)
+              test "${#deb[@]}" = 1
+              test "$(dpkg-deb -f "$deb" Architecture)" = "$(dpkg --print-architecture)"
+              apt-get update -qq
+              apt-get install -y --no-install-recommends "$deb" xvfb xauth
+              app=/opt/VergeSlim
+              tor=$(mktemp -d)
+              cp -R "$app/resources/app.asar.unpacked/dist_electron/bundled/bin/Tor/." "$tor/"
+              chmod +x "$tor/tor" "$tor/pluggable_transports/linux-$1/lyrebird"
+              LD_LIBRARY_PATH="$tor" "$tor/tor" --version
+              "$tor/pluggable_transports/linux-$1/lyrebird" -version
+              rc=0
+              xvfb-run -a timeout 20 "$app/verge-slim" --no-sandbox --disable-gpu || rc=$?
+              test "$rc" = 124
+            ' smoke "$(uname -m | sed s/aarch64/arm64/)"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: linux-build
+          name: linux-build-${{ matrix.deb_arch }}
           path: |
             dist_electron/*.AppImage
-            dist_electron/latest-linux.yml
-            dist_electron/linux-unpacked/**
+            dist_electron/*.deb
           if-no-files-found: error
 
   windows-build:
@@ -112,8 +141,20 @@ jobs:
           if-no-files-found: error
 
   macos-build:
-    name: macOS Build
-    runs-on: macos-15-intel
+    name: macOS Build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: macos-15-intel
+            app_dir: dist_electron/mac
+            suffix: ''
+          - arch: arm64
+            runner: macos-15
+            app_dir: dist_electron/mac-arm64
+            suffix: '-arm64'
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -182,7 +223,7 @@ jobs:
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
 
       - name: Build macOS app bundle
-        run: npm run electron:build -- --mac dir --x64 --publish never
+        run: npm run electron:build -- --mac dir --${{ matrix.arch }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           CSC_NAME: ${{ env.SIGN_IDENTITY_NO_PREFIX }}
@@ -192,10 +233,10 @@ jobs:
       - name: Sign nested binaries and app bundle
         run: |
           set -euo pipefail
-          APP_PATH="$(find dist_electron/mac -maxdepth 1 -name '*.app' -type d | head -n1)"
+          APP_PATH="$(find "${{ matrix.app_dir }}" -maxdepth 1 -name '*.app' -type d | head -n1)"
           ENTITLEMENTS_PATH="dist_electron/entitlements.mac.plist"
           if [ -z "${APP_PATH:-}" ]; then
-            echo "No .app found in dist_electron/mac"
+            echo "No .app found in ${{ matrix.app_dir }}"
             exit 1
           fi
           if [ ! -f "$ENTITLEMENTS_PATH" ]; then
@@ -227,10 +268,10 @@ jobs:
       - name: Create DMG from app bundle
         run: |
           set -euo pipefail
-          APP_PATH="$(find dist_electron/mac -maxdepth 1 -name '*.app' -type d | head -n1)"
+          APP_PATH="$(find "${{ matrix.app_dir }}" -maxdepth 1 -name '*.app' -type d | head -n1)"
           APP_VERSION="$(node -p "(() => { const version = require('./package.json').version; const [major='0', minor='0', patch='0'] = version.split('.'); return Number(patch) > 0 ? version : [major, minor].join('.'); })()")"
           APP_NAME="$(basename "$APP_PATH" .app)"
-          DMG_PATH="dist_electron/VergeSlim-v${APP_VERSION}.dmg"
+          DMG_PATH="dist_electron/VergeSlim-v${APP_VERSION}${{ matrix.suffix }}.dmg"
           VOL_PATH="/Volumes/${APP_NAME}"
           if mount | grep -Fq "on ${VOL_PATH} "; then
             hdiutil detach "$VOL_PATH" -force || true
@@ -324,14 +365,16 @@ jobs:
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: macos-build
-          path: |
-            dist_electron/*.dmg
-            dist_electron/mac/**
+          name: macos-build-${{ matrix.arch }}
+          path: dist_electron/*.dmg
           if-no-files-found: error
 
   macos-notarize:
-    name: macOS Notarize
+    name: macOS Notarize (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
     runs-on: macos-15
     needs:
       - macos-build
@@ -340,13 +383,13 @@ jobs:
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          name: macos-notary-state
+          name: macos-notary-state-${{ matrix.arch }}
           path: notary_state
 
       - name: Download macOS artifacts
         uses: actions/download-artifact@v4
         with:
-          name: macos-build
+          name: macos-build-${{ matrix.arch }}
           path: notarize_input
 
       - name: Notarize and staple DMG
@@ -438,14 +481,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-notary-state
+          name: macos-notary-state-${{ matrix.arch }}
           path: notary_state/notary_submission_id.txt
           if-no-files-found: ignore
 
       - name: Upload notarized macOS DMG
         uses: actions/upload-artifact@v4
         with:
-          name: macos-notarized
+          name: macos-notarized-${{ matrix.arch }}
           path: notarize_input/*.dmg
           if-no-files-found: error
 
@@ -463,8 +506,8 @@ jobs:
       - name: Download Linux artifacts
         uses: actions/download-artifact@v4
         with:
-          name: linux-build
-          path: release-assets/linux
+          pattern: linux-build-*
+          path: release-assets
 
       - name: Download Windows artifacts
         uses: actions/download-artifact@v4
@@ -475,58 +518,31 @@ jobs:
       - name: Download notarized macOS artifacts
         uses: actions/download-artifact@v4
         with:
-          name: macos-notarized
-          path: release-assets/macos
+          pattern: macos-notarized-*
+          path: release-assets
 
       - name: Prepare release assets and checksums
-        id: release_assets
         run: |
           set -euo pipefail
-
-          VERSION_TAG="${GITHUB_REF_NAME}"
-          WINDOWS_ASSET="$(find release-assets/windows -maxdepth 1 -type f -name '*.exe' | head -n1)"
-          LINUX_ASSET="$(find release-assets/linux -maxdepth 1 -type f -name '*.AppImage' | head -n1)"
-          MACOS_ASSET="$(find release-assets/macos -maxdepth 1 -type f -name '*.dmg' | head -n1)"
-
-          if [ -z "${WINDOWS_ASSET:-}" ] || [ -z "${LINUX_ASSET:-}" ] || [ -z "${MACOS_ASSET:-}" ]; then
-            echo "Missing one or more expected release binaries"
-            find release-assets -maxdepth 3 -type f | sort
-            exit 1
-          fi
-
-          WINDOWS_FILE="$(basename "$WINDOWS_ASSET")"
-          LINUX_FILE="$(basename "$LINUX_ASSET")"
-          MACOS_FILE="$(basename "$MACOS_ASSET")"
-
-          WINDOWS_SHA="$(sha256sum "$WINDOWS_ASSET" | awk '{print $1}')"
-          LINUX_SHA="$(sha256sum "$LINUX_ASSET" | awk '{print $1}')"
-          MACOS_SHA="$(sha256sum "$MACOS_ASSET" | awk '{print $1}')"
-
-          cat > release-notes.md <<EOF
-          # VergeSlim ${VERSION_TAG}
-
-          Official release binaries for ${VERSION_TAG}.
-
-          ## Downloads
-
-          - Windows: \`${WINDOWS_FILE}\`
-          - Linux: \`${LINUX_FILE}\`
-          - macOS: \`${MACOS_FILE}\`
-
-          ## SHA256
-
-          \`\`\`text
-          ${WINDOWS_SHA}  ${WINDOWS_FILE}
-          ${LINUX_SHA}  ${LINUX_FILE}
-          ${MACOS_SHA}  ${MACOS_FILE}
-          \`\`\`
-          EOF
-
-          {
-            echo "windows_asset=${WINDOWS_ASSET}"
-            echo "linux_asset=${LINUX_ASSET}"
-            echo "macos_asset=${MACOS_ASSET}"
-          } >> "$GITHUB_OUTPUT"
+          mkdir downloads
+          printf '# VergeSlim %s\n\n## Downloads\n\n' "$GITHUB_REF_NAME" > release-notes.md
+          collect() {
+            label=$1
+            shift
+            [[ $# == 1 && -f "$1" ]]
+            cp "$1" downloads/
+            printf -- '- %s: `%s`\n' "$label" "$(basename "$1")" >> release-notes.md
+          }
+          collect Windows release-assets/windows/*.exe
+          collect 'Linux x64 AppImage' release-assets/linux-build-amd64/*.AppImage
+          collect 'Debian 13 AMD64' release-assets/linux-build-amd64/*-amd64.deb
+          collect 'Debian 13 / Raspberry Pi OS (64-bit, Trixie) ARM64' release-assets/linux-build-arm64/*-arm64.deb
+          collect 'macOS Intel' release-assets/macos-notarized-x64/*.dmg
+          collect 'macOS Apple Silicon' release-assets/macos-notarized-arm64/*-arm64.dmg
+          (cd downloads && sha256sum ./* > ../SHA256SUMS)
+          printf '\n## SHA256\n\n```text\n' >> release-notes.md
+          cat SHA256SUMS >> release-notes.md
+          printf '```\n' >> release-notes.md
 
       - name: Create or update GitHub release
         uses: softprops/action-gh-release@v2
@@ -534,9 +550,8 @@ jobs:
           name: VergeSlim ${{ github.ref_name }}
           body_path: release-notes.md
           files: |
-            ${{ steps.release_assets.outputs.windows_asset }}
-            ${{ steps.release_assets.outputs.linux_asset }}
-            ${{ steps.release_assets.outputs.macos_asset }}
+            downloads/*
+            SHA256SUMS
           fail_on_unmatched_files: true
           generate_release_notes: false
           append_body: false

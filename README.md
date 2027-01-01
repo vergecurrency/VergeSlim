@@ -89,6 +89,21 @@ npm run electron:build:win
 
 Artifacts are written to `dist_electron/`.
 
+Release CI builds separate macOS DMGs: the unsuffixed DMG is for Intel (x64);
+the `-arm64.dmg` is for Apple Silicon. Both go through signing and notarization.
+Linux x64 keeps the AppImage. Debian 13 desktop users can install the
+`-amd64.deb` or `-arm64.deb` matching `dpkg --print-architecture` with
+`sudo apt install ./<downloaded-file>.deb`. The ARM64 package is also the
+target for **64-bit Raspberry Pi OS (Trixie) Desktop**, not 32-bit Pi OS.
+
+Build Debian packages on the matching native architecture:
+
+```bash
+npm run electron:build -- --linux deb --x64 --publish never
+# On an ARM64 Linux host instead:
+npm run electron:build -- --linux deb --arm64 --publish never
+```
+
 ### Linux Runtime Note
 
 Some Linux environments require launching the wallet with `--no-sandbox`.
@@ -103,7 +118,10 @@ Please setup your own local VWS instance to test your changes against. You can c
 
 ## Tor Notes
 
-This repository includes platform Tor binaries under `public/bin/Tor`.
+This repository includes x86 platform Tor binaries under `public/bin/Tor`.
+For ARM64 macOS and Linux, the packaging hook stages Tor, Lyrebird, and
+their native libraries from a SHA-256-pinned Tor Project expert bundle.
+Only the build machine downloads the bundle; the installed wallet does not.
 
 Please do not replace Tor with a system binary for normal development. The app is configured to use the repository-provided Tor assets in packaged builds and during runtime install.
 

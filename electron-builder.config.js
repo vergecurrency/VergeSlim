@@ -23,6 +23,15 @@ module.exports = {
     }
   ],
   asar: true,
+  beforePack: async ({ electronPlatformName, arch }) => {
+    const { Arch } = require('builder-util')
+    if (arch === Arch.arm64 && ['linux', 'darwin'].includes(electronPlatformName)) {
+      if (process.platform !== electronPlatformName || process.arch !== 'arm64') {
+        throw new Error('Build ARM64 packages on a native ARM64 runner to verify the bundled helpers')
+      }
+      require('child_process').execFileSync('bash', ['scripts/stage-arm-tor.sh', electronPlatformName], { stdio: 'inherit' })
+    }
+  },
   asarUnpack: [
     'dist_electron/bundled/bin/**/*'
   ],
@@ -56,6 +65,10 @@ module.exports = {
   linux: {
     icon: 'dist_electron/icons',
     artifactName: `VergeSlim-v${releaseVersion}.\${ext}`
+  },
+  deb: {
+    artifactName: `VergeSlim-v${releaseVersion}-\${arch}.\${ext}`,
+    depends: ['libgtk-3-0t64', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0t64', 'libuuid1', 'libsecret-1-0', 'libasound2t64', 'libgbm1']
   },
   nsis: {
     oneClick: false,

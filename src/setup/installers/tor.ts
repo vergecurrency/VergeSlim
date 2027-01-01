@@ -21,6 +21,8 @@ const macExecutableFiles = [
 ]
 
 const lyrebirdPlatformSourceDirectories = [
+  'linux-arm64',
+  'macos-arm64',
   'linux-x86_64',
   'macos-x86_64',
   'windows-x86_64'
@@ -153,11 +155,11 @@ class TorInstaller implements InstallerInterface {
 
   private getLyrebirdSourceDirectory (): string | null {
     if (process.platform === 'linux') {
-      return 'linux-x86_64'
+      return process.arch === 'arm64' ? 'linux-arm64' : 'linux-x86_64'
     }
 
     if (process.platform === 'darwin') {
-      return 'macos-x86_64'
+      return process.arch === 'arm64' ? 'macos-arm64' : 'macos-x86_64'
     }
 
     if (process.platform === 'win32') {
