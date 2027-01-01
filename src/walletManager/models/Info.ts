@@ -11,6 +11,8 @@ export default interface Info {
     singleAddress: boolean
     supportsSending?: boolean
     electrumConnected?: boolean
+    electrumWaiting?: boolean
+    electrumStartupStage?: 'Finding wallet addresses' | 'Checking address balances'
     electrumSyncing?: boolean
     electrumSyncingHistory?: boolean
     electrumHistoryProgress?: ElectrumHistoryProgress

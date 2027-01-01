@@ -46,17 +46,21 @@ export const deriveElectrumAddressAt = (
   index: number,
   network = 'livenet'
 ): DerivedElectrumAddress => {
-  const accountXPriv = createElectrumAccountPrivateKey(mnemonic, mnemonicPassphrase, network)
-  const childPath = `m/${change}/${index}`
-  const childKey = accountXPriv.deriveChild(childPath)
-  const publicKey = childKey.publicKey
-  const address = Bitcore.Address.fromPublicKey(publicKey, network === 'testnet' ? VERGE_TESTNET : 'livenet').toString()
+  return createLegacyAddressDeriver(mnemonic, mnemonicPassphrase, network)(change, index)
+}
 
-  return {
-    address,
-    path: childPath,
-    publicKeys: [publicKey.toString()],
-    isChange: change === 1
+// Address discovery only needs public keys below the hardened account path.
+export const createLegacyAddressDeriver = (mnemonic: string, passphrase: string, network: string) => {
+  const account = createElectrumAccountPrivateKey(mnemonic, passphrase, network).hdPublicKey
+  const branches = [account.deriveChild(0), account.deriveChild(1)]
+  return (change: 0 | 1, index: number): DerivedElectrumAddress => {
+    const publicKey = branches[change].deriveChild(index).publicKey
+    return {
+      address: Bitcore.Address.fromPublicKey(publicKey, network === 'testnet' ? VERGE_TESTNET : 'livenet').toString(),
+      path: `m/${change}/${index}`,
+      publicKeys: [publicKey.toString()],
+      isChange: change === 1
+    }
   }
 }
 

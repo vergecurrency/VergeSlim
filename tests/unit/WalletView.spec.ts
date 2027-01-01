@@ -96,6 +96,23 @@ test('can reveal per-address balances', async () => {
   expect(wrapper.text()).toContain('xpub/0/0')
 })
 
+test('shows known ElectrumX transaction ids without invented payment amounts', async () => {
+  const wallet = {
+    name: 'History test', color: 'blue', txProposals: [], transactions: [],
+    pendingHistoryIds: ['fixture-txid'],
+    info: { wallet: { backend: 'electrumx', coin: 'test', electrumConnected: true, electrumSyncingHistory: true } }
+  }
+  const wrapper = shallowMount(WalletView, {
+    localVue, propsData: { wallet }, mocks: { $i18n: { t: (key: string) => key } }
+  })
+  expect(wrapper.find('.wallet-history-preview').text()).toContain('fixture-txid')
+  expect(wrapper.text()).toContain('Loading details')
+  expect(wrapper.text()).not.toContain('wallet.noTransactions')
+  await wrapper.setProps({ wallet: { ...wallet, info: { wallet: { ...wallet.info.wallet, electrumSyncingHistory: false } } } })
+  expect(wrapper.text()).toContain('history incomplete')
+  expect(wrapper.text()).toContain('Details unavailable')
+})
+
 test('renders disconnected vws api status', () => {
   const wallet = {
     name: 'Main Account',

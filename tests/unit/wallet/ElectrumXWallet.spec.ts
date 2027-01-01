@@ -20,7 +20,7 @@ class TestWallet extends ElectrumXWallet {
   public connected = true
 
   constructor (server = normalizeElectrumServer({ host: 'history.test', port: 50002 }), useTor = true) {
-    super({
+    const config = {
       identifier: 'test-wallet',
       name: 'Test wallet',
       coin: 'xvg',
@@ -30,7 +30,8 @@ class TestWallet extends ElectrumXWallet {
       passphrase: '',
       singleAddress: true,
       electrumServer: serializeElectrumServer(server)
-    }, server, useTor)
+    }
+    super(config, ElectrumXWallet.resolveServerConfig(config), useTor)
 
     jest.spyOn(this.client, 'getHistory').mockImplementation(this.getHistory)
     jest.spyOn(this.client, 'getBalance').mockImplementation(this.getBalance)
@@ -49,10 +50,6 @@ class TestWallet extends ElectrumXWallet {
 
   protected scheduleAddressSubscriptions (): void {}
 
-  public async finishHistory (): Promise<void> {
-    await this.txClassificationPromise
-  }
-
   public readTransaction (txid: string): Promise<ElectrumTransaction> {
     return this.getTransactionDetails(txid)
   }
@@ -67,7 +64,6 @@ test('keeps classified history on refresh and reloads a transaction when its blo
   const wallet = new TestWallet()
   try {
     await wallet.fetchTxHistory()
-    await wallet.finishHistory()
     expect(wallet.getTxHistory()[0].action).toBe('receiving')
 
     const classified = wallet.getTxHistory()[0]
@@ -78,7 +74,6 @@ test('keeps classified history on refresh and reloads a transaction when its blo
 
     wallet.history = [{ txHash: transactionHash, height: 100 }]
     await wallet.fetchTxHistory()
-    await wallet.finishHistory()
     expect(wallet.getTransaction).toHaveBeenCalledTimes(2)
     expect(wallet.getTxHistory()[0]).toMatchObject({ action: 'received', blockheight: 100 })
   } finally {
@@ -92,7 +87,6 @@ test('idle ticks skip address requests and still refresh after a disconnect', as
   try {
     await wallet.open()
     await wallet.syncPeriodically()
-    await wallet.finishHistory()
 
     clock.mockReturnValue(31000)
     await wallet.syncPeriodically()
@@ -119,19 +113,43 @@ test('a subscription update refreshes only the affected address', async () => {
   const wallet = new TestWallet()
   try {
     await wallet.syncPeriodically()
-    await wallet.finishHistory()
     wallet.getBalance.mockClear()
     wallet.getHistory.mockClear()
 
     wallet.history = [{ txHash: transactionHash, height: 100 }]
     await wallet.updateSubscribedAddress(receiveAddress)
-    await wallet.finishHistory()
 
     expect(wallet.getBalance.mock.calls).toEqual([[receiveAddress]])
     expect(wallet.getHistory.mock.calls).toEqual([[receiveAddress]])
     expect(wallet.getTxHistory()[0].blockheight).toBe(100)
   } finally {
     wallet.close()
+  }
+})
+
+test('startup scans the full gap once per branch and does not reuse discovery results on later syncs', async () => {
+  const server = normalizeElectrumServer({ host: 'startup.test', port: 50002 })
+  const wallet = new ElectrumXWallet({
+    identifier: 'startup', name: 'Startup', coin: 'xvg', network: 'livenet', color: '',
+    paperkey: 'abandon '.repeat(17) + 'agent', passphrase: '', singleAddress: true
+  }, server)
+  const history = jest.spyOn(ElectrumXClient.prototype, 'getHistory').mockResolvedValue([])
+  const balance = jest.spyOn(ElectrumXClient.prototype, 'getBalance').mockResolvedValue({ confirmed: 0, unconfirmed: 0 })
+  const ping = jest.spyOn(ElectrumXClient.prototype, 'ping').mockResolvedValue('ok')
+  try {
+    expect(wallet.info?.wallet.electrumWaiting).toBe(true)
+    await wallet.syncPeriodically()
+    expect(wallet.info?.wallet.electrumWaiting).not.toBe(true)
+    expect(history).toHaveBeenCalledTimes(40)
+    expect(new Set(history.mock.calls.map(([address]) => address)).size).toBe(40)
+    expect(balance).toHaveBeenCalledTimes(2)
+    await wallet.fetchTxHistory()
+    expect(history).toHaveBeenCalledTimes(42)
+  } finally {
+    wallet.close()
+    history.mockRestore()
+    balance.mockRestore()
+    ping.mockRestore()
   }
 })
 
@@ -221,19 +239,65 @@ test('counts address histories and unique transaction requests before classifica
     expect(wallet.info?.wallet.electrumHistoryProgress).toEqual({ stage: 'addresses', completed: 1, total: 2 })
     releaseAddress()
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(wallet.info?.wallet.electrumHistoryProgress).toEqual({ stage: 'transactions', completed: 0, total: 1 })
+    expect(wallet.info?.wallet.electrumHistoryProgress).toEqual({ stage: 'details', completed: 0, total: 1 })
     expect(wallet.getHistory).toHaveBeenCalledTimes(2)
     expect(wallet.getTransaction).toHaveBeenCalledTimes(1)
   } finally {
     releaseAddress()
     releaseTransaction()
     await history
-    await wallet.finishHistory()
     wallet.close()
   }
 })
 
-test('reports detail progress after rows are visible and shares duplicate input requests', async () => {
+test('restored bundled server retries busy history on the alternate and fills missing rows', async () => {
+  const [preferred, alternate] = getDefaultElectrumServers()
+  const wallet = new TestWallet(preferred)
+  wallet.history = Array.from({ length: 174 }, (_, i) => ({ txHash: String(i), height: i + 1 }))
+  const busy = new Error('server busy - request timed out')
+  wallet.getTransaction.mockRejectedValue(busy)
+  const fallback = jest.spyOn(ElectrumXClient.prototype, 'getTransaction').mockRejectedValue(busy)
+  try {
+    await wallet.fetchTxHistory()
+    expect(wallet.getTransaction).toHaveBeenCalledTimes(1)
+    expect(wallet.getTransaction).toHaveBeenCalledWith('173', true, 8000)
+    expect(fallback).toHaveBeenCalledTimes(1)
+    expect(fallback).toHaveBeenCalledWith('173', true, undefined)
+    expect(wallet.pendingHistoryIds).toHaveLength(174)
+    expect(wallet.pendingHistoryIds[0]).toBe('173')
+    expect(wallet.getTxHistory()).toHaveLength(0)
+
+    wallet.history = [wallet.history[173]]
+    fallback.mockImplementation(async function (this: ElectrumXClient, txid) {
+      expect(this.getServer().host).toBe(alternate.host)
+      return { txid, vin: [], vout: [{ n: 0, value: 1, scriptPubKey: { address: receiveAddress } }] }
+    })
+    await wallet.fetchTxHistory()
+    expect(wallet.pendingHistoryIds).toEqual([])
+    expect(wallet.getTxHistory()[0]).toMatchObject({ txid: '173', action: 'received' })
+    expect(wallet.info?.wallet.electrumServer).toContain(preferred.host)
+  } finally {
+    wallet.close()
+    fallback.mockRestore()
+  }
+})
+
+test('does not probe or fall back for a saved non-bundled port on a bundled host', async () => {
+  const wallet = new TestWallet({ ...getDefaultElectrumServers()[0], port: 51099 })
+  wallet.getTransaction.mockRejectedValue(new Error('server busy'))
+  const alternate = jest.spyOn(ElectrumXClient.prototype, 'getTransaction').mockRejectedValue(new Error('unexpected fallback'))
+  try {
+    await wallet.fetchTxHistory()
+    expect(wallet.getTransaction).toHaveBeenCalledWith(transactionHash, true, undefined)
+    expect(alternate).not.toHaveBeenCalled()
+    expect(wallet.pendingHistoryIds).toEqual([transactionHash])
+  } finally {
+    wallet.close()
+    alternate.mockRestore()
+  }
+})
+
+test('shows the transaction id before classification and shares duplicate input requests', async () => {
   const wallet = new TestWallet()
   let resolveParent!: (transaction: ElectrumTransaction) => void
   const parent = new Promise<ElectrumTransaction>(resolve => {
@@ -247,20 +311,25 @@ test('reports detail progress after rows are visible and shares duplicate input 
     vout: [{ n: 0, value: 1, scriptPubKey: { address: receiveAddress } }]
   })).mockImplementationOnce(() => parent)
 
+  const history = wallet.fetchTxHistory()
   try {
-    await wallet.fetchTxHistory()
-    expect(wallet.getTxHistory()).toHaveLength(1)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(wallet.pendingHistoryIds).toEqual([transactionHash])
+    expect(wallet.getTxHistory()).toHaveLength(0)
     expect(wallet.info?.wallet.electrumHistoryProgress).toEqual({ stage: 'details', completed: 0, total: 1 })
 
     const duplicate = wallet.readTransaction(parentHash)
     expect(wallet.getTransaction).toHaveBeenCalledTimes(2)
     resolveParent(parentDetails)
     await duplicate
-    await wallet.finishHistory()
+    await history
+    expect(wallet.pendingHistoryIds).toEqual([])
+    expect(wallet.getTxHistory()).toHaveLength(1)
     expect(wallet.info?.wallet.electrumHistoryProgress).toBeUndefined()
     expect(wallet.info?.wallet.electrumSyncingHistory).toBe(false)
   } finally {
     resolveParent(parentDetails)
+    await history
     wallet.close()
   }
 })

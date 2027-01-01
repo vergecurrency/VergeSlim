@@ -1,7 +1,8 @@
 const labels = {
   addresses: 'Checking addresses',
   transactions: 'Fetching transactions',
-  details: 'Checking transaction details'
+  details: 'Checking transaction details',
+  retrying: 'Retrying details on alternate server'
 }
 
 export interface ElectrumHistoryProgress {

@@ -169,7 +169,7 @@ export default class ElectrumXClient {
     }))
   }
 
-  public async getTransaction (txid: string, verbose: boolean = true): Promise<ElectrumTransaction | string> {
+  public async getTransaction (txid: string, verbose: boolean = true, timeoutMs = REQUEST_TIMEOUT_MS): Promise<ElectrumTransaction | string> {
     if (this.closed) {
       throw new Error('ElectrumX client closed')
     }
@@ -181,7 +181,7 @@ export default class ElectrumXClient {
       return pending
     }
 
-    const request = this.request<ElectrumTransaction | string>('blockchain.transaction.get', [txid, verbose])
+    const request = this.queueRequest(() => this.performRequest<ElectrumTransaction | string>('blockchain.transaction.get', [txid, verbose], timeoutMs))
       .finally(() => {
         transactionRequests.delete(key)
       })
@@ -350,15 +350,15 @@ export default class ElectrumXClient {
     return request
   }
 
-  protected async performRequest<T> (method: string, params: any[] = []): Promise<T> {
+  protected async performRequest<T> (method: string, params: any[] = [], timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
     Log.info(`ElectrumX request ${method} -> ${this.server.host}:${this.server.port} (${this.server.protocol})`)
 
     const socket = await this.ensureSocket()
 
-    return this.sendSocketRequest<T>(socket, method, params)
+    return this.sendSocketRequest<T>(socket, method, params, timeoutMs)
   }
 
-  protected sendSocketRequest<T> (socket: net.Socket | tls.TLSSocket, method: string, params: any[] = []): Promise<T> {
+  protected sendSocketRequest<T> (socket: net.Socket | tls.TLSSocket, method: string, params: any[] = [], timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
     const id = ++this.requestCounter
     const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'
 
@@ -366,7 +366,7 @@ export default class ElectrumXClient {
       const timeout = setTimeout(() => {
         this.pendingRequests.delete(id)
         reject(new Error(`ElectrumX request timed out: ${method}`))
-      }, REQUEST_TIMEOUT_MS)
+      }, timeoutMs)
 
       this.pendingRequests.set(id, {
         method,
